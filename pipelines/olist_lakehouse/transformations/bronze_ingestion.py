@@ -49,6 +49,11 @@ SOURCE_CONFIG = {
     },
 }
 
+if set(SOURCE_CONFIG) != set(BRONZE_SCHEMAS):
+    raise ValueError(
+        "SOURCE_CONFIG and BRONZE_SCHEMAS must contain the same datasets."
+    )
+
 BRONZE_QUALITY_RULES = {
 
     "orders": {
@@ -160,6 +165,7 @@ def register_bronze_table(table_name):
             spark.read
             .format("csv")
             .option("header", "true")
+            .option("enforceSchema", "false")
             .option("multiLine", "true")
             .option("quote", '"')
             .option("escape", '"')
