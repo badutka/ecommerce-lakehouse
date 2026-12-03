@@ -15,6 +15,8 @@ The Gold layer is built from the cleaned and validated Silver datasets and consi
 
 The model is designed to support analytical workloads while preserving source identifiers, maintaining referential integrity and avoiding incorrect aggregation across different business-process grains.
 
+The Gold layer is currently implemented through Databricks notebooks. Bronze and Silver are implemented as transformations within a single Lakeflow Spark Declarative Pipeline. Migration of Gold into that pipeline has not yet been implemented.
+
 ## 2. Dimensional Model Overview
 
 ### 2.1 Gold tables
@@ -608,9 +610,11 @@ Potential areas of evolution include:
 - Idempotent dimension and fact loading.
 - Reliable historical source snapshots.
 - Selective Type 2 history tracking when supported by source data.
-- Declarative pipeline definitions and managed expectations.
+- Migration of the Gold transformations from Databricks notebooks into the existing Lakeflow Spark Declarative Pipeline.
 - Automated referential integrity and data quality tests.
 - Data lineage and column-level lineage documentation.
 - Further analytical models built on top of the Gold layer.
+
+Bronze and Silver are already implemented within a single Lakeflow Spark Declarative Pipeline. Migrating Gold into that pipeline is a future enhancement, not a currently implemented capability.
 
 Any future changes to the model should preserve clearly defined grain, stable key semantics and explicit relationship validation.

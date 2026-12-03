@@ -1,3 +1,4 @@
+# transformations/brozne_ingestions.py
 
 from pyspark import pipelines as dp
 from pyspark.sql import functions as F
@@ -150,7 +151,7 @@ def register_bronze_table(table_name):
     schema = BRONZE_SCHEMAS[table_name]
     rules = BRONZE_QUALITY_RULES.get(table_name, {})
 
-    dataset_name = f"bronze_{table_name}"
+    dataset_name = f"{table_name}"
 
     @dp.materialized_view(
         name=dataset_name,
@@ -174,6 +175,7 @@ def register_bronze_table(table_name):
             .load(f"{BASE_PATH}/{source['file']}", schema=schema)
             .select(
                 "*",
+                F.current_timestamp().alias("ingestion_timestamp"),
                 F.col("_metadata.file_path").alias("source_file")
             )
         )

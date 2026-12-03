@@ -72,7 +72,7 @@ The layers are organized in the Unity Catalog catalog `lakehouse`, using the sch
 |---|---|
 | Raw | Original source CSV files stored in a Unity Catalog Volume |
 | Bronze | Source data ingested into Delta tables while retaining original fields and ingestion metadata |
-| Silver | Cleaned, typed, deduplicated and validated datasets |
+| Silver | Cleaned, typed, deduplicated where applicable, and validated datasets |
 | Gold | Curated dimensional model consisting of fact and dimension tables |
 
 ### Raw
@@ -81,7 +81,7 @@ The original Olist CSV files are stored in the Unity Catalog Volume:
 
 `/Volumes/lakehouse/raw/olist_source`
 
-The Raw layer preserves the source files used by the ingestion notebooks.
+The Raw layer preserves the source files used by the ingestion process.
 
 ### Bronze
 
@@ -91,9 +91,10 @@ The Bronze layer preserves the original source fields, initially represented as 
 
 - `ingestion_timestamp`
 - `source_file`
-- `batch_id`
 
 The metadata provides basic ingestion provenance. The current implementation uses full-refresh/overwrite processing; it does not implement persistent batch tracking or incremental file processing.
+
+The implementation does not currently generate a `batch_id`. Although batch identifiers could be introduced as part of a future ingestion-tracking design, persistent batch tracking is outside the current project scope.
 
 ### Silver
 
@@ -109,17 +110,28 @@ The Silver layer contains nine cleaned and structured Delta tables:
 - `geolocation`
 - `product_category_name_translation`
 
+The Silver layer is implemented using PySpark and Lakeflow Spark Declarative Pipelines. The table definitions are registered dynamically from a shared configuration, while transformation logic, schemas and quality rules are maintained in separate utility modules.
+
 Transformations include:
 
-- Explicit schema definition.
-- Controlled data type conversion.
-- Null and invalid-value handling.
-- Deduplication where applicable.
-- Schema alignment.
-- Data validation and consistency checks.
-- Preservation of source identifiers and relevant source attributes.
+- Explicit schema definition for each Silver table.
+- String trimming and conversion of empty strings to nulls.
+- Configured uppercase and lowercase normalization.
+- Controlled conversion of numeric and timestamp columns.
+- Invalid-cast detection through generated quality flags.
+- Missing-value flags for configured fields.
+- Order lifecycle chronology checks.
+- Primary and composite key validation.
+- Geolocation range validation.
+- Geolocation duplicate removal using configured columns.
+- Final schema alignment to explicitly defined Silver schemas.
+- Preservation of source identifiers and ingestion metadata.
 
-The Silver layer provides a consistent foundation for downstream modeling while retaining the meaning and traceability of the source data.
+Numeric and timestamp conversions use controlled casting so that invalid values can be identified rather than silently accepted as valid typed values. The transformations add flags to make missing values, invalid conversions and selected consistency issues visible to downstream users.
+
+Primary-key validation identifies missing and duplicate keys. These checks do not automatically remove records from the other Silver tables. Geolocation is the exception: exact duplicate combinations across its configured deduplication columns are removed.
+
+The Silver tables retain the source business identifiers and relevant source attributes while providing consistent data types and structures for Gold modeling.
 
 ### Gold
 
@@ -152,12 +164,14 @@ See [Data Modeling Documentation](docs/data_modeling.md) for the detailed modeli
 | Layer | Source / Output | Implementation |
 |---|---|---|
 | Bronze | 9 Olist source datasets | Full-refresh Delta ingestion with source and ingestion metadata |
-| Silver | 9 structured Delta tables | Explicit schemas, type conversion, cleansing, deduplication and validation |
+| Silver | 9 structured Delta tables | Lakeflow Spark Declarative Pipelines, explicit schemas, type conversion, cleansing, quality flags and validation |
 | Gold | 5 dimensions and 3 fact tables | Dimensional modeling, surrogate keys and relationship validation |
 
 All three processing layers have been implemented and persisted as Delta tables.
 
 The current pipeline uses full-refresh batch processing. Each execution rebuilds the relevant target tables from the available historical source data rather than processing only new or changed records.
+
+The Bronze and Silver layers are registered as transformations within the same Lakeflow Spark Declarative Pipeline. They are not deployed as separate pipeline resources. Dependencies between the layers are established through their table references.
 
 This approach is appropriate for the static dataset and keeps the implementation straightforward and reproducible.
 
@@ -173,6 +187,10 @@ Several modeling decisions were made deliberately rather than simply following a
 | Shared date dimension | A single date dimension supports multiple order lifecycle dates through role-playing foreign keys. |
 | Separate fact tables | Different grains prevent incorrect joins and double counting when analyzing orders, items and payments. |
 | Type 1 dimension semantics | The historical snapshot does not provide sufficient evidence to reconstruct reliable historical attribute changes. |
+| Explicit Silver schemas | Defined schemas make the Silver output structure predictable and prevent unintended intermediate columns from becoming part of the published tables. |
+| Configurable Silver transformations | Shared table configuration separates table-specific transformation requirements from reusable transformation logic. |
+| Quality flags rather than automatic deletion | Missing, invalid and duplicate-key conditions remain observable instead of automatically removing records from every Silver dataset. |
+| Geolocation deduplication | Exact duplicate combinations are removed using the configured geographic columns. |
 
 The detailed reasoning and implementation decisions are documented in [`docs/data_modeling.md`](docs/data_modeling.md).
 
@@ -291,13 +309,14 @@ The current implementation deliberately focuses on a straightforward batch Lakeh
 | Processing mode | Full-refresh batch processing |
 | Storage format | Delta Lake |
 | Data architecture | Raw, Bronze, Silver and Gold |
-| Ingestion metadata | Timestamp, source file and batch identifier |
+| Ingestion metadata | Ingestion timestamp and source file |
 | Dimensional modeling | Five dimensions and three fact tables |
 | Dimension history | Type 1 semantics |
-| Data validation | Implemented structural and integration checks |
+| Data validation | Implemented structural, transformation and integration checks |
 | Cloud storage | Unity Catalog Volume |
 | Orchestration | Not yet implemented as an automated job workflow |
 | Automated test suite | Not yet implemented |
+| Incremental batch tracking | Not implemented |
 
 Some engineering capabilities are intentionally outside the current project scope:
 

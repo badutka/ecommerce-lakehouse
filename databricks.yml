@@ -1,45 +1,70 @@
+
 bundle:
   name: ecommerce_lakehouse
 
 variables:
   catalog:
     default: lakehouse_dev
-  schema:
+
+  bronze_schema:
     default: bronze
+
+  silver_schema:
+    default: silver
+
+  gold_schema:
+    default: gold
 
 resources:
   pipelines:
     olist_lakehouse_pipeline:
       name: olist_lakehouse
+
       catalog: ${var.catalog}
-      schema: ${var.schema}
+      schema: ${var.bronze_schema}
+
+      configuration:
+        project.catalog: ${var.catalog}
+        project.bronze_schema: ${var.bronze_schema}
+        project.silver_schema: ${var.silver_schema}
+        project.gold_schema: ${var.gold_schema}
+
       serverless: true
-      # Prod uses relative paths -> resolves to the deployed .bundle snapshot
-      root_path: ./pipelines/olist_lakehouse
-      libraries:
-        - glob:
-            include: ./pipelines/olist_lakehouse/transformations/**
 
 targets:
   dev:
     default: true
     mode: development
+
     variables:
       catalog: lakehouse_dev
-      schema: bronze
+
     resources:
       pipelines:
         olist_lakehouse_pipeline:
-          # Dev uses your live Git folder directly (resolves to /Workspace/Users/dutkabar@gmail.com/...)
           root_path: /Workspace/Users/${workspace.current_user.userName}/ecommerce-lakehouse/pipelines/olist_lakehouse
+
           libraries:
             - glob:
                 include: /Workspace/Users/${workspace.current_user.userName}/ecommerce-lakehouse/pipelines/olist_lakehouse/transformations/**
 
   prod:
     mode: production
+
     git:
       branch: main
+
+    workspace:
+      root_path: /Workspace/Shared/.bundle/${bundle.name}/${bundle.target}
+
     variables:
       catalog: lakehouse
-      schema: bronze
+
+    resources:
+      pipelines:
+        olist_lakehouse_pipeline:
+          root_path: ./pipelines/olist_lakehouse
+
+          libraries:
+            - glob:
+                include: ./pipelines/olist_lakehouse/transformations/**
