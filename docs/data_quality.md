@@ -7,6 +7,7 @@ This document describes the data quality approach used in the Olist E-Commerce L
 It covers:
 
 - Validation performed across the Bronze, Silver and Gold layers.
+- Silver transformation and quality expectation behavior.
 - Structural integrity of the Gold dimensional model.
 - Source-to-target reconciliation.
 - Known limitations and anomalies in the Olist dataset.
@@ -35,7 +36,7 @@ The validation strategy focuses on several dimensions of data quality.
 
 The checks were performed during the layer implementation and Gold integration review.
 
-The current validation results describe completed notebook-based checks. A fully automated testing framework and scheduled quality monitoring are future engineering work.
+The current validation results describe completed notebook-based checks and Silver pipeline expectations. A fully automated testing framework and scheduled quality monitoring are future engineering work.
 
 ## 3. Bronze Layer Validation
 
@@ -52,11 +53,12 @@ The following ingestion metadata is retained:
 
 - `ingestion_timestamp`
 - `source_file`
-- `batch_id`
 
 The corrupt-record inspection returned zero records in `_corrupt_record`.
 
 The Bronze layer is intended to preserve the source representation rather than apply extensive business transformations.
+
+The current implementation does not generate a `batch_id`. Persistent batch tracking and incremental file processing are outside the current project scope.
 
 ## 4. Silver Layer Validation
 
@@ -72,17 +74,128 @@ The Silver layer contains nine cleaned and structured Delta tables:
 - `geolocation`
 - `product_category_name_translation`
 
-Validation and transformation work included:
+Silver is implemented using PySpark and Lakeflow Spark Declarative Pipelines. Table definitions are registered from shared configuration, and the pipeline applies table-specific quality expectations.
 
-- Data type conversion.
-- Null and invalid-value handling.
-- Deduplication where applicable.
-- Preservation of source identifiers.
-- Validation of the resulting structured datasets.
+### 4.1 Transformation validation
 
-The Silver layer provides the standardized input for Gold modeling.
+The Silver transformations include:
 
-The original source field names and meanings are retained where possible. Presentation-oriented naming corrections are applied in Gold rather than silently changing the source representation in Silver.
+- Explicit output schema definition.
+- Trimming string columns.
+- Conversion of empty strings to nulls.
+- Configured uppercase and lowercase normalization.
+- Controlled conversion of numeric columns.
+- Controlled conversion of timestamp columns.
+- Missing-value flag generation.
+- Invalid-conversion flag generation.
+- Order lifecycle timestamp consistency checks.
+- Geolocation coordinate range checks.
+- Geolocation duplicate removal.
+- Final schema alignment.
+
+The transformations distinguish missing values from invalid conversions. A missing value is absent in the source representation, whereas an invalid conversion is a non-empty source value that cannot be converted to the configured target type.
+
+Invalid conversion flags are generated for configured numeric and timestamp fields. These flags allow invalid source values to be identified without requiring the entire record to be removed.
+
+The order transformation also creates chronology flags for selected lifecycle timestamps:
+
+- `flag_approval_before_purchase`
+- `flag_carrier_before_approval`
+- `flag_customer_before_carrier`
+
+These flags identify unexpected timestamp ordering when the relevant timestamps are present. Missing timestamps are handled separately and are not treated as evidence of an invalid chronology.
+
+Geolocation validation includes range checks for latitude and longitude:
+
+- `flag_invalid_latitude`
+- `flag_invalid_longitude`
+
+### 4.2 Primary-key validation
+
+Primary-key validation is configured using the key columns defined for each table in the Silver configuration.
+
+The validation process adds:
+
+- `flag_missing_primary_key`
+- `flag_duplicate_primary_key`
+
+A missing primary key is identified when one or more configured key components are null.
+
+Duplicate-key detection uses a window partitioned by the configured key columns. Records sharing the same complete key combination are flagged as duplicates.
+
+Missing-key records are flagged separately and are not classified as ordinary duplicate-key records.
+
+These checks make key-quality issues visible in the Silver output. They do not automatically delete duplicate-key records from the affected datasets.
+
+Geolocation is handled separately because its configured deduplication columns represent a composite geographic identity rather than a conventional primary key.
+
+### 4.3 Geolocation deduplication
+
+The geolocation transformation removes exact duplicate combinations using the configured columns:
+
+- `geolocation_zip_code_prefix`
+- `geolocation_lat`
+- `geolocation_lng`
+- `geolocation_city`
+- `geolocation_state`
+
+This removes repeated copies of the same configured geographic record.
+
+It does not imply that every repeated ZIP prefix is removed. Different coordinates, cities or states remain distinct combinations.
+
+For the other Silver tables, duplicate primary keys are flagged for validation rather than automatically removed.
+
+### 4.4 Schema alignment
+
+Each Silver dataset has an explicit schema defined in the Silver schema module.
+
+After transformations and validation, the pipeline selects the fields defined by that schema.
+
+This ensures that the published Silver tables have a predictable structure and prevents intermediate or additional columns from becoming part of the final output.
+
+Schema projection is a column-level operation. It should not be confused with record deduplication: removing an intermediate column does not remove duplicate rows.
+
+### 4.5 Quality expectations
+
+Silver quality rules are maintained in a static table-specific registry. Each table has three categories:
+
+- `warn_rules`
+- `drop_rules`
+- `fail_rules`
+
+These categories are applied using Lakeflow expectations:
+
+| Category | Behavior |
+|---|---|
+| Warning expectations | Record violations for observability without removing the row |
+| Drop expectations | Remove records that violate the configured condition |
+| Fail expectations | Fail the pipeline when the configured condition is violated |
+
+The current quality registry defines warning rules for the configured Silver quality checks. The drop and fail rule dictionaries are currently empty.
+
+Consequently, the current Silver implementation primarily records quality violations rather than automatically dropping records or failing the pipeline because of those rules.
+
+The warning rules cover the applicable checks for:
+
+- Primary-key presence.
+- Primary-key uniqueness.
+- Invalid numeric and timestamp conversions.
+- Order lifecycle timestamp chronology.
+- Geolocation latitude and longitude validity.
+
+The exact checks vary by table according to its configured fields and transformation requirements.
+
+### 4.6 Silver validation scope and limitations
+
+The current Silver implementation provides structural and record-level validation, but it should not be interpreted as a complete business-rule validation framework.
+
+For example, a successful numeric cast establishes that a value can be represented as the configured numeric type. It does not necessarily establish that the value is reasonable from a business perspective.
+
+Likewise, a duplicate primary-key flag identifies repeated keys but does not determine which record should be retained.
+
+Further business-specific rules, such as acceptable price ranges, valid payment conditions or more extensive lifecycle constraints, could be introduced if justified by downstream analytical requirements.
+
+The Silver quality flags provide a foundation for that work without silently modifying the source information.
 
 ## 5. Gold Structural Validation
 
@@ -410,9 +523,11 @@ Potential controls include:
 - Financial measure reconciliation.
 - Threshold-based anomaly alerts.
 
-The current project has completed the documented validation checks, but scheduled monitoring and a fully automated testing framework are not yet implemented.
+The current project has implemented Silver pipeline expectations for selected record-level checks and completed the documented Gold validation checks. Scheduled monitoring and a fully automated testing framework are not yet implemented.
 
 ## 10. Validation Status and Limitations
+
+The completed Silver layer provides explicit schemas, configured transformations, data quality flags and pipeline expectations for selected quality conditions.
 
 The completed Gold layer has passed its structural validation:
 
@@ -428,17 +543,22 @@ Known source-data exceptions remain documented and preserved.
 
 The current validation represents checks performed against the available historical Olist snapshot. It does not establish how the model will behave under future incremental deliveries, changing source records or production scheduling.
 
-Those behaviours will require additional testing as incremental processing, orchestration and automated quality controls are implemented.
+The Silver expectation registry currently uses warning rules for its configured checks. Drop and fail rules are defined as separate categories but are not currently populated.
+
+The current Silver checks also do not represent a complete set of business-specific validity rules. For example, successful numeric conversion does not automatically establish that a value is within an acceptable business range.
+
+Those behaviors will require additional testing as incremental processing, orchestration and automated quality controls are implemented.
 
 ## 11. Future Work
 
 Planned improvements include:
 
-- Automated data quality tests.
-- Pipeline expectations and failure handling.
+- Additional automated data quality tests.
+- Further pipeline expectations and failure handling where justified.
 - Incremental source-to-target reconciliation.
 - Monitoring of source-data anomaly rates.
 - Payment reconciliation and anomaly analysis dashboard.
 - Operational quality metrics and alerting.
+- Additional business-specific validity checks.
 
 The goal is to evolve from one-time validation of a historical dataset towards repeatable, observable data quality controls.
