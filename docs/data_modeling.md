@@ -1,3 +1,4 @@
+
 # Gold Layer – Data Modeling and Design Decisions
 
 ## 1. Purpose and Scope
@@ -8,14 +9,14 @@ It explains the structure of the model, the grain of each table, key strategies,
 
 The objective is not only to describe the resulting tables, but also to explain why they were designed this way.
 
-The Gold layer is built from the cleaned and validated Silver datasets and consists of:
+The Gold layer is built from the cleaned and structured Silver datasets and consists of:
 
 - Five dimension tables.
 - Three fact tables.
 
 The model is designed to support analytical workloads while preserving source identifiers, maintaining referential integrity and avoiding incorrect aggregation across different business-process grains.
 
-The Gold layer is currently implemented through Databricks notebooks. Bronze and Silver are implemented as transformations within a single Lakeflow Spark Declarative Pipeline. Migration of Gold into that pipeline has not yet been implemented.
+Bronze, Silver and Gold are implemented as datasets within a single Lakeflow Spark Declarative Pipeline. Gold consumes Silver datasets and declares its dependencies on other Gold datasets through Lakeflow dataset references.
 
 ## 2. Dimensional Model Overview
 
@@ -379,8 +380,6 @@ Source timestamps that are null remain null in the corresponding fact date key.
 
 No artificial date keys are created for missing events.
 
-This preserves the distinction between an event with no recorded timestamp and a real calendar date.
-
 ## 5. Fact Table Design
 
 ### 5.1 `fact_orders`
@@ -580,9 +579,134 @@ All eleven relationships passed orphan-record checks.
 
 Join cardinality checks were also performed to ensure that dimension joins did not unexpectedly multiply fact records.
 
-## 8. Planned Model Visuals
+## 8. Gold Pipeline Implementation
 
-### 8.1 Gold dimensional model ERD
+### 8.1 Pipeline organization
+
+Gold is implemented within the same Lakeflow Spark Declarative Pipeline that registers Bronze and Silver.
+
+The implementation uses five supporting modules:
+
+| Module | Responsibility |
+|---|---|
+| `gold_config.py` | Defines the Gold dimension and fact configurations, source tables, dependencies and target names |
+| `gold_schemas.py` | Defines the output schemas for all Gold datasets |
+| `gold_validation.py` | Defines quality rules, generates validation flags and dispatches dataset-specific validation |
+| `gold_transformations.py` | Implements reusable transformation functions and dataset-specific dimension and fact logic |
+| `gold_pipeline.py` | Registers the Gold datasets and their validation and output stages with Lakeflow |
+
+The configuration-driven approach keeps dataset registration consistent while allowing each dimension and fact to retain its own transformation and validation logic.
+
+### 8.2 Dimension transformations
+
+The five dimensions are registered from the shared Gold dimension configuration.
+
+Their transformations use the Silver datasets as inputs and, where required, other Gold datasets as dependencies.
+
+The dimension logic includes:
+
+- Customer identity resolution using `customer_unique_id`.
+- Construction of the combined customer and seller geography dimension.
+- Product enrichment with English category translations.
+- Seller geography lookup.
+- Generation of the date dimension from the order lifecycle timestamps.
+- Deterministic surrogate key generation.
+
+### 8.3 Fact transformations
+
+The three fact tables are registered from the Gold fact configuration.
+
+**`fact_orders`**
+
+The order transformation:
+
+- Starts from the Silver `orders` dataset.
+- Resolves customer records through the Silver `customers` dataset.
+- Looks up the customer surrogate key from `dim_customers`.
+- Resolves customer geography against `dim_geography`.
+- Derives date keys for the five order lifecycle timestamps.
+- Looks up the corresponding date surrogate keys from `dim_date`.
+- Retains the order grain and source order attributes.
+
+**`fact_order_items`**
+
+The order-item transformation:
+
+- Starts from the Silver `order_items` dataset.
+- Looks up product surrogate keys from `dim_products`.
+- Looks up seller surrogate keys from `dim_sellers`.
+- Retains the source order and item identifiers.
+- Preserves item measures and relevant attributes.
+
+**`fact_payments`**
+
+The payment transformation:
+
+- Starts from the Silver `order_payments` dataset.
+- Preserves the payment grain and source payment attributes.
+- Retains the source `order_id`.
+- Uses `fact_orders` as the reference dataset for relationship validation.
+
+The separate fact tables preserve their original grains and avoid combining multiple one-to-many relationships into a single flattened table.
+
+### 8.4 Pipeline dependencies
+
+Dependencies between Gold datasets are declared through Lakeflow dataset references.
+
+For example:
+
+- `dim_sellers` depends on `dim_geography`.
+- `fact_orders` depends on `dim_customers`, `dim_geography` and `dim_date`.
+- `fact_order_items` depends on `dim_products` and `dim_sellers`.
+- `fact_payments` depends on `fact_orders`.
+
+Silver and Gold datasets are registered within the same Lakeflow pipeline. Gold reads its Silver inputs and Gold dependencies through Lakeflow dataset references rather than treating Gold outputs as unrelated external tables. This allows Lakeflow to establish the dataset dependency graph and determine execution order across the layers.
+
+### 8.5 Validation and output stages
+
+The Gold pipeline separates intermediate validation from the published output.
+
+For each Gold dataset, the pipeline registers:
+
+1. A temporary validation view.
+2. A final materialized view.
+
+The temporary view applies the dataset transformation, generates validation flags and evaluates the configured Lakeflow expectations.
+
+The quality registry uses three categories:
+
+- `warn_rules`
+- `drop_rules`
+- `fail_rules`
+
+These categories provide a consistent structure for configuring quality behavior at the dataset level.
+
+The final materialized view reads the temporary validation view and selects only the columns defined in the corresponding Gold schema.
+
+This design allows expectations to evaluate validation flags without exposing technical validation columns in the final dimensional model.
+
+Temporary validation views are intermediate pipeline datasets rather than persisted Gold business tables.
+
+### 8.6 Full-refresh processing
+
+The Gold datasets use full-refresh batch processing as part of the overall Lakeflow pipeline execution.
+
+The target datasets are rebuilt from the available Silver source data and their declared Gold dependencies.
+
+The current implementation does not use:
+
+- Streaming ingestion.
+- CDC.
+- Incremental fact loading.
+- Delta MERGE-based dimension updates.
+- SCD Type 2 processing.
+- Persistent incremental batch tracking.
+
+This approach is appropriate for the static Olist snapshot and keeps the implementation reproducible.
+
+## 9. Planned Model Visuals
+
+### 9.1 Gold dimensional model ERD
 
 <!-- TODO: Add the Gold dimensional model ERD.
      Include all eight Gold tables, columns, data types,
@@ -591,7 +715,7 @@ Join cardinality checks were also performed to ensure that dimension joins did n
 
 The ERD will describe the structure and relationships of the Gold model. It is distinct from the pipeline lineage graph.
 
-### 8.2 Column-level lineage examples
+### 9.2 Column-level lineage examples
 
 <!-- TODO: Add Unity Catalog column-level lineage screenshots.
      Suggested examples: fact_orders and fact_payments.
@@ -600,7 +724,7 @@ The ERD will describe the structure and relationships of the Gold model. It is d
 
 These examples will demonstrate how selected attributes are transformed through the lakehouse layers.
 
-## 9. Future Modeling and Engineering Considerations
+## 10. Future Modeling and Engineering Considerations
 
 The current dimensional model provides a foundation for future platform enhancements.
 
@@ -610,11 +734,10 @@ Potential areas of evolution include:
 - Idempotent dimension and fact loading.
 - Reliable historical source snapshots.
 - Selective Type 2 history tracking when supported by source data.
-- Migration of the Gold transformations from Databricks notebooks into the existing Lakeflow Spark Declarative Pipeline.
 - Automated referential integrity and data quality tests.
 - Data lineage and column-level lineage documentation.
 - Further analytical models built on top of the Gold layer.
 
-Bronze and Silver are already implemented within a single Lakeflow Spark Declarative Pipeline. Migrating Gold into that pipeline is a future enhancement, not a currently implemented capability.
+Bronze, Silver and Gold are implemented within one Lakeflow Spark Declarative Pipeline. Further improvements to orchestration, incremental processing and automated testing remain outside the current implementation.
 
 Any future changes to the model should preserve clearly defined grain, stable key semantics and explicit relationship validation.

@@ -1,3 +1,4 @@
+
 # Olist E-Commerce Data Engineering Lakehouse
 
 ## Project Overview
@@ -13,11 +14,11 @@ The pipeline follows a medallion architecture, with separate Raw, Bronze, Silver
 - **Silver:** Cleaned, typed and validated datasets.
 - **Gold:** Curated dimensional model consisting of fact and dimension tables.
 
-The project focuses on practical data engineering fundamentals, including batch ingestion, data transformation, Delta Lake storage, dimensional modeling, data quality, referential integrity and reproducibility.
+The project focuses on practical data engineering fundamentals, including batch ingestion, data transformation, Delta Lake storage, Unity Catalog, Lakeflow Spark Declarative Pipelines, dimensional modeling, data quality, referential integrity and reproducibility.
 
 The source dataset is a static historical snapshot. The pipeline therefore uses **full-refresh batch processing**, rather than representing the data as a live or continuously changing source.
 
-**Project status:** Bronze, Silver and Gold implementations have been completed, persisted in Delta tables and validated. Supporting data modeling and data quality documentation is available in the repository.
+**Project status:** Bronze, Silver and Gold implementations have been completed, persisted in Delta tables and validated. All three layers are implemented within a single Lakeflow Spark Declarative Pipeline. Supporting data modeling and data quality documentation is available in the repository.
 
 ## Technology Stack
 
@@ -27,6 +28,7 @@ The source dataset is a static historical snapshot. The pipeline therefore uses 
 | Apache Spark / PySpark | Data ingestion and transformations |
 | Delta Lake | Transactional storage for Bronze, Silver and Gold tables |
 | Unity Catalog | Data organization and discoverability |
+| Lakeflow Spark Declarative Pipelines | Declarative pipeline definitions, dependencies and data quality expectations |
 | Git / GitHub | Version control and project documentation |
 | Python | Supporting development and data processing |
 
@@ -40,10 +42,10 @@ The README provides an overview of the project. Detailed technical documentation
 |---|---|
 | [Data Modeling](docs/data_modeling.md) | Gold dimensional model, table grains, surrogate keys, relationships and modeling rationale |
 | [Data Quality](docs/data_quality.md) | Validation methodology, integrity checks, reconciliation findings and known source-data limitations |
-| `docs/architecture.md` | Planned documentation of the implemented architecture and data lineage |
-| `docs/engineering.md` | Planned documentation of pipeline implementation, execution and engineering practices |
+| `docs/architecture.md` | Architecture, pipeline organization, dataset dependencies and data lineage |
+| `docs/engineering.md` | Pipeline implementation, execution, validation practices, development workflow and engineering limitations |
 
-The existing data modeling and data quality documents describe the implemented work. Architecture and engineering documentation will be added after the end-to-end pipeline has been reviewed.
+The data modeling and data quality documents describe the implemented work. Architecture and engineering documentation will be developed as part of the final end-to-end project review.
 
 ## Architecture
 
@@ -155,7 +157,23 @@ It consists of five dimensions and three fact tables.
 
 The fact tables represent different business grains. Keeping orders, order items and payments separate avoids unintended row multiplication and double counting when the tables are combined for analysis.
 
-The model uses deterministic surrogate keys for the applicable dimensions and a shared role-playing date dimension for order lifecycle dates. The dimensions currently use Type 1 semantics.
+The model uses deterministic SHA-256 surrogate keys for the applicable dimensions and an integer `YYYYMMDD` key for the date dimension. A shared role-playing date dimension supports multiple order lifecycle dates. The dimensions currently use Type 1 semantics.
+
+Gold is implemented using PySpark within the same Lakeflow Spark Declarative Pipeline as Bronze and Silver. Dataset configuration, schemas, validation rules, transformations and pipeline registration are maintained in separate modules.
+
+The Gold implementation uses five supporting modules:
+
+- `gold_config.py`
+- `gold_schemas.py`
+- `gold_validation.py`
+- `gold_transformations.py`
+- `gold_pipeline.py`
+
+The pipeline registers the five dimensions and three facts from shared dataset configurations. Dimension and fact transformations are handled through reusable dispatch functions, while dataset-specific logic is kept separate.
+
+Gold validation uses intermediate temporary views. These views contain the transformed data and generated validation flags, with Lakeflow expectations applied to the configured quality rules. Final Gold materialized views read from the validation views and select only the columns defined by the corresponding Gold schema. This keeps technical validation columns out of the published dimensional model.
+
+Dependencies between Gold datasets are declared through pipeline dataset references, allowing Lakeflow to establish the execution graph. Dependencies between the layers and Gold datasets are managed within the same pipeline.
 
 See [Data Modeling Documentation](docs/data_modeling.md) for the detailed modeling rationale, table grains, key strategies and relationships.
 
@@ -165,19 +183,21 @@ See [Data Modeling Documentation](docs/data_modeling.md) for the detailed modeli
 |---|---|---|
 | Bronze | 9 Olist source datasets | Full-refresh Delta ingestion with source and ingestion metadata |
 | Silver | 9 structured Delta tables | Lakeflow Spark Declarative Pipelines, explicit schemas, type conversion, cleansing, quality flags and validation |
-| Gold | 5 dimensions and 3 fact tables | Dimensional modeling, surrogate keys and relationship validation |
+| Gold | 5 dimensions and 3 fact tables | Lakeflow Spark Declarative Pipeline, dimensional modeling, surrogate keys, relationship validation and materialized views |
 
-All three processing layers have been implemented and persisted as Delta tables.
+Bronze, Silver and Gold have been implemented and persisted as Delta tables.
 
-The current pipeline uses full-refresh batch processing. Each execution rebuilds the relevant target tables from the available historical source data rather than processing only new or changed records.
+The current processing approach uses full-refresh batch processing. Each execution rebuilds the relevant target tables from the available historical source data rather than processing only new or changed records.
 
-The Bronze and Silver layers are registered as transformations within the same Lakeflow Spark Declarative Pipeline. They are not deployed as separate pipeline resources. Dependencies between the layers are established through their table references.
+Bronze, Silver and Gold are registered as datasets within the same Lakeflow Spark Declarative Pipeline. They are not deployed as separate pipeline resources.
 
-This approach is appropriate for the static dataset and keeps the implementation straightforward and reproducible.
+Dependencies between datasets are declared through Lakeflow dataset references. This allows Lakeflow to establish the execution graph across the layers and determine the required execution order.
+
+The approach is appropriate for the static dataset and keeps the implementation straightforward and reproducible.
 
 ## Key Design Decisions
 
-Several modeling decisions were made deliberately rather than simply following a generic dimensional modeling template.
+Several modeling and engineering decisions were made deliberately rather than simply following a generic dimensional modeling template.
 
 | Decision | Rationale |
 |---|---|
@@ -189,6 +209,8 @@ Several modeling decisions were made deliberately rather than simply following a
 | Type 1 dimension semantics | The historical snapshot does not provide sufficient evidence to reconstruct reliable historical attribute changes. |
 | Explicit Silver schemas | Defined schemas make the Silver output structure predictable and prevent unintended intermediate columns from becoming part of the published tables. |
 | Configurable Silver transformations | Shared table configuration separates table-specific transformation requirements from reusable transformation logic. |
+| Configurable Gold datasets and schemas | Shared configuration and schema registries keep dataset registration and output structures consistent across dimensions and facts. |
+| Gold validation views | Intermediate views allow quality expectations to evaluate generated validation flags without exposing those technical columns in final Gold tables. |
 | Quality flags rather than automatic deletion | Missing, invalid and duplicate-key conditions remain observable instead of automatically removing records from every Silver dataset. |
 | Geolocation deduplication | Exact duplicate combinations are removed using the configured geographic columns. |
 
@@ -220,10 +242,13 @@ The Gold layer was validated after persistence to Delta tables.
 - Foreign key integrity across all eleven modeled relationships.
 - Join cardinality checks to detect unintended row multiplication.
 - Source-to-Gold reconciliation for order items and payments, including monetary totals.
+- Pipeline-level data quality expectations on configured validation flags.
 
 All eleven foreign key relationships passed orphan-record checks. Four tested join cardinality scenarios preserved their original row counts.
 
 Financial reconciliation also identified discrepancies already present in the source dataset. These were retained and documented rather than silently adjusted.
+
+The Gold pipeline includes validation logic and Lakeflow expectations. These provide pipeline-level quality observability, but do not replace the separate reconciliation and integration checks documented here.
 
 See [Data Quality Documentation](docs/data_quality.md) for the validation methodology, detailed findings and reconciliation results.
 
@@ -277,7 +302,7 @@ ecommerce-lakehouse/
 └── .gitignore
 ```
 
-The architecture and engineering documents will be added to `docs/` after the pipeline review.
+The architecture and engineering documents will be added to `docs/` as part of the final project documentation.
 
 The repository contains source code, notebooks and documentation. Delta table contents remain data assets in Databricks and are not committed to GitHub.
 
@@ -312,8 +337,9 @@ The current implementation deliberately focuses on a straightforward batch Lakeh
 | Ingestion metadata | Ingestion timestamp and source file |
 | Dimensional modeling | Five dimensions and three fact tables |
 | Dimension history | Type 1 semantics |
-| Data validation | Implemented structural, transformation and integration checks |
+| Data validation | Pipeline expectations, structural checks, referential integrity and source-to-target reconciliation |
 | Cloud storage | Unity Catalog Volume |
+| Pipeline organization | One Lakeflow pipeline containing Bronze, Silver and Gold |
 | Orchestration | Not yet implemented as an automated job workflow |
 | Automated test suite | Not yet implemented |
 | Incremental batch tracking | Not implemented |
@@ -332,12 +358,12 @@ These are not presented as implemented features or requirements for this Lakehou
 
 ## Future Documentation
 
-Two additional documents are planned once the complete pipeline has been reviewed:
+The next documentation steps are:
 
-- **Architecture documentation (`docs/architecture.md`):** The implemented platform architecture, layer organization, table-level lineage and available column-level lineage examples.
-- **Engineering documentation (`docs/engineering.md`):** Notebook responsibilities, full-refresh execution behaviour, Delta overwrite strategy, validation practices, development workflow and current engineering limitations.
+- **Architecture documentation (`docs/architecture.md`):** The implemented platform architecture, pipeline organization, dataset-level lineage, dependencies and selected column-level lineage examples.
+- **Engineering documentation (`docs/engineering.md`):** Notebook and module responsibilities, full-refresh execution behaviour, Delta overwrite strategy, validation practices, development workflow, reproducibility and current engineering limitations.
 
-The existing data modeling and data quality documents will be reviewed at the same time so that all documentation accurately reflects the final implementation.
+The existing data modeling and data quality documents will be maintained alongside these documents so that the repository accurately describes the implemented solution.
 
 ## Project Goal
 
@@ -349,6 +375,7 @@ The project emphasizes:
 - Medallion architecture.
 - PySpark transformations.
 - Delta Lake storage.
+- Lakeflow Spark Declarative Pipelines.
 - Dimensional modeling.
 - Data quality and referential integrity.
 - Source-to-target validation.
