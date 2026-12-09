@@ -7,8 +7,14 @@ from pyspark.sql.types import (
     IntegerType,
     DateType,
     BooleanType,
+    TimestampType,
+    DoubleType,
 )
 
+
+# ============================================================
+# DIMENSION SCHEMAS
+# ============================================================
 
 DIM_GEOGRAPHY_SCHEMA = StructType([
     StructField("geography_sk", StringType(), True),
@@ -61,10 +67,65 @@ DIM_DATE_SCHEMA = StructType([
 ])
 
 
+# ============================================================
+# FACT SCHEMAS
+# ============================================================
+
+FACT_ORDERS_SCHEMA = StructType([
+    StructField("order_id", StringType(), True),
+    StructField("customer_id", StringType(), True),
+    StructField("customer_sk", StringType(), True),
+    StructField("customer_geography_sk", StringType(), True),
+    StructField("order_status", StringType(), True),
+    StructField("purchase_date_sk", IntegerType(), True),
+    StructField("approval_date_sk", IntegerType(), True),
+    StructField("carrier_date_sk", IntegerType(), True),
+    StructField("delivery_date_sk", IntegerType(), True),
+    StructField("estimated_delivery_date_sk", IntegerType(), True),
+    StructField("order_purchase_timestamp", TimestampType(), True),
+    StructField("order_approved_at", TimestampType(), True),
+    StructField("order_delivered_carrier_date", TimestampType(), True),
+    StructField("order_delivered_customer_date", TimestampType(), True),
+    StructField("order_estimated_delivery_date", TimestampType(), True),
+])
+
+
+FACT_ORDER_ITEMS_SCHEMA = StructType([
+    StructField("order_id", StringType(), True),
+    StructField("order_item_id", IntegerType(), True),
+    StructField("product_id", StringType(), True),
+    StructField("product_sk", StringType(), True),
+    StructField("seller_id", StringType(), True),
+    StructField("seller_sk", StringType(), True),
+    StructField("shipping_limit_date", TimestampType(), True),
+    StructField("price", DoubleType(), True),
+    StructField("freight_value", DoubleType(), True),
+])
+
+
+FACT_PAYMENTS_SCHEMA = StructType([
+    StructField("order_id", StringType(), True),
+    StructField("payment_sequential", IntegerType(), True),
+    StructField("payment_type", StringType(), True),
+    StructField("payment_installments", IntegerType(), True),
+    StructField("payment_value", DoubleType(), True),
+])
+
+
+# ============================================================
+# GOLD SCHEMA REGISTRY
+# ============================================================
+
 GOLD_SCHEMAS = {
+    # Dimensions
     "dim_geography": DIM_GEOGRAPHY_SCHEMA,
     "dim_customers": DIM_CUSTOMERS_SCHEMA,
     "dim_products": DIM_PRODUCTS_SCHEMA,
     "dim_sellers": DIM_SELLERS_SCHEMA,
     "dim_date": DIM_DATE_SCHEMA,
+
+    # Facts
+    "fact_orders": FACT_ORDERS_SCHEMA,
+    "fact_order_items": FACT_ORDER_ITEMS_SCHEMA,
+    "fact_payments": FACT_PAYMENTS_SCHEMA,
 }
