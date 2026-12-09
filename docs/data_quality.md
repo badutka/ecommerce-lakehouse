@@ -1,3 +1,4 @@
+
 # Data Quality, Validation and Source Data Limitations
 
 ## 1. Purpose
@@ -8,6 +9,7 @@ It covers:
 
 - Validation performed across the Bronze, Silver and Gold layers.
 - Silver transformation and quality expectation behavior.
+- Gold transformation and pipeline-level quality expectations.
 - Structural integrity of the Gold dimensional model.
 - Source-to-target reconciliation.
 - Known limitations and anomalies in the Olist dataset.
@@ -34,9 +36,18 @@ The validation strategy focuses on several dimensions of data quality.
 | Cardinality | Prevent unintended record multiplication | Before-and-after join row counts |
 | Traceability | Preserve the ability to identify source records | Ingestion metadata and retained source identifiers |
 
-The checks were performed during the layer implementation and Gold integration review.
+The project uses a combination of:
 
-The current validation results describe completed notebook-based checks and Silver pipeline expectations. A fully automated testing framework and scheduled quality monitoring are future engineering work.
+- Transformation-level validation flags.
+- Lakeflow Spark Declarative Pipelines expectations.
+- Structural and key-integrity checks.
+- Referential integrity checks.
+- Join-cardinality validation.
+- Source-to-target reconciliation.
+
+The checks were performed during the layer implementations and Gold integration review.
+
+The current validation results describe completed pipeline execution and validation checks. A fully automated testing framework and scheduled quality monitoring are future engineering work.
 
 ## 3. Bronze Layer Validation
 
@@ -197,11 +208,159 @@ Further business-specific rules, such as acceptable price ranges, valid payment 
 
 The Silver quality flags provide a foundation for that work without silently modifying the source information.
 
-## 5. Gold Structural Validation
+## 5. Gold Pipeline and Validation
+
+The Gold layer is implemented within the same Lakeflow Spark Declarative Pipeline as Bronze and Silver.
+
+It consumes the Silver datasets and registers five dimensions and three fact tables.
+
+The Gold implementation separates transformation logic, validation logic, schemas, dataset configuration and pipeline registration into supporting modules.
+
+### 5.1 Gold transformation validation
+
+The Gold transformations include:
+
+- Construction of dimension tables from Silver datasets.
+- Deterministic surrogate key generation for applicable dimensions.
+- Construction of the shared geography dimension.
+- Product category enrichment through a left join.
+- Customer and seller dimension lookups.
+- Date dimension generation and role-playing date key resolution.
+- Fact table construction at the configured business grains.
+- Foreign key resolution between facts and dimensions.
+- Preservation of source identifiers and relevant source attributes.
+
+The transformations use separate logic for dimensions and facts while sharing reusable validation and transformation helpers where appropriate.
+
+The expected grains are:
+
+| Table | Expected grain |
+|---|---|
+| `dim_customers` | One row per `customer_unique_id` |
+| `dim_geography` | One row per ZIP prefix, city and state combination |
+| `dim_products` | One row per `product_id` |
+| `dim_sellers` | One row per `seller_id` |
+| `dim_date` | One row per calendar date |
+| `fact_orders` | One row per `order_id` |
+| `fact_order_items` | One row per `order_id` and `order_item_id` |
+| `fact_payments` | One row per `order_id` and `payment_sequential` |
+
+The transformations use left joins for dimension lookups where retaining the source fact record is important. Missing or invalid references are then exposed through validation flags rather than silently removing source records.
+
+### 5.2 Gold validation architecture
+
+Gold validation is implemented separately from the final published output.
+
+Each Gold dataset has two registered stages:
+
+1. A temporary validation view.
+2. A final materialized view.
+
+The temporary validation view:
+
+- Reads the relevant Silver sources and Gold dependencies.
+- Applies the dataset transformation.
+- Generates validation flags.
+- Applies the configured Lakeflow quality expectations.
+
+The final materialized view reads the temporary validation view and selects only the columns defined by the corresponding Gold schema.
+
+This separation allows expectations to evaluate the validation flags while keeping technical validation columns out of the final Gold tables.
+
+Temporary validation views are intermediate pipeline datasets. They are not additional persisted business tables in the Gold dimensional model.
+
+### 5.3 Gold quality rule configuration
+
+Gold quality rules are maintained in a central registry.
+
+Each dataset has three categories:
+
+- `warn_rules`
+- `drop_rules`
+- `fail_rules`
+
+The categories correspond to Lakeflow expectation behavior:
+
+| Category | Behavior |
+|---|---|
+| Warning expectations | Record violations without removing the row |
+| Drop expectations | Remove records that violate the configured condition |
+| Fail expectations | Fail the pipeline when the configured condition is violated |
+
+The validation functions generate boolean flag columns, and the expectation expressions evaluate those flags.
+
+Examples of the checks implemented for Gold include:
+
+**Dimensions**
+
+- Missing dimension business keys.
+- Duplicate dimension business keys or surrogate keys.
+- Missing or invalid geography references.
+- Missing or invalid date dimension keys.
+
+**`fact_orders`**
+
+- Missing order and customer identifiers.
+- Missing customer and customer-geography surrogate keys.
+- Duplicate order identifiers.
+- Orphan customer and geography references.
+- Missing date keys where the corresponding source timestamp is present.
+- Date keys that do not resolve to the shared date dimension.
+
+**`fact_order_items`**
+
+- Missing order and item identifiers.
+- Missing product and seller surrogate keys.
+- Duplicate composite order-item grain.
+- Orphan product and seller references.
+
+**`fact_payments`**
+
+- Missing order and payment identifiers.
+- Missing payment values.
+- Duplicate composite payment grain.
+- Payment records referencing an order that does not exist in `fact_orders`.
+
+The current fact validation rules are configured as warnings. This preserves records while making quality issues observable. Drop and fail behavior is not used to automatically remove or reject fact records.
+
+The dimension registry also maintains separate warning, drop and fail categories according to its configured rules.
+
+The exact behavior of an expectation depends on the category in which it is configured. A warning expectation does not prevent an invalid record from reaching the final materialized view.
+
+### 5.4 Validation flags and final schemas
+
+Validation flags are intermediate technical columns.
+
+They are required by the expectations but are not part of the published dimensional model.
+
+The final materialized view selects the configured Gold schema, ensuring that:
+
+- Validation flags do not appear in the final tables.
+- Intermediate join columns are not exposed.
+- Output columns remain consistent with the Gold schema definitions.
+
+This is a separation between quality observability and the analytical data model, rather than a method of removing invalid records.
+
+### 5.5 Gold validation scope and limitations
+
+The Gold expectation registry provides pipeline-level quality checks for the configured structural and referential conditions.
+
+It does not replace independent integration checks.
+
+In particular:
+
+- A successful pipeline update does not, by itself, prove that all business relationships are correct.
+- A warning expectation does not remove invalid records.
+- A successful foreign key check does not prove that the underlying business attributes are semantically correct.
+- A successful join does not automatically prove that financial measures reconcile across different business processes.
+
+For these reasons, the Gold layer is also validated through separate post-persistence checks, including key uniqueness, orphan-record checks, join cardinality and source-to-target reconciliation.
+
+## 6. Gold Structural Validation
 
 All eight Gold tables were persisted as Delta tables and validated after writing.
 
-### 5.1 Table volumes
+### 6.1 Table volumes
 
 | Table | Expected grain | Rows |
 |---|---|---:|
@@ -214,7 +373,7 @@ All eight Gold tables were persisted as Delta tables and validated after writing
 | `fact_order_items` | `order_id`, `order_item_id` | 112,650 |
 | `fact_payments` | `order_id`, `payment_sequential` | 103,886 |
 
-### 5.2 Key uniqueness and completeness
+### 6.2 Key uniqueness and completeness
 
 Validation was performed against the expected business or composite grain of each table.
 
@@ -233,7 +392,7 @@ Required identifiers and surrogate keys were checked for nulls.
 
 Hash-based surrogate keys were also validated against their expected inputs.
 
-### 5.3 Dimension lookup coverage
+### 6.3 Dimension lookup coverage
 
 Dimension lookup coverage was checked before persisting the fact tables.
 
@@ -247,7 +406,7 @@ Dimension lookup coverage was checked before persisting the fact tables.
 
 All required dimension lookups resolved successfully.
 
-### 5.4 Null date keys
+### 6.4 Null date keys
 
 The following missing date key counts were observed in `fact_orders`:
 
@@ -265,9 +424,9 @@ Therefore, they represent missing source timestamps rather than failed date dime
 
 The null values were intentionally preserved. No artificial date keys were introduced.
 
-## 6. Referential Integrity and Join Cardinality
+## 7. Referential Integrity and Join Cardinality
 
-### 6.1 Foreign key validation
+### 7.1 Foreign key validation
 
 Eleven relationships were checked using orphan-record validation.
 
@@ -282,12 +441,12 @@ Eleven relationships were checked using orphan-record validation.
 | `fact_orders.estimated_delivery_date_sk` → `dim_date` | 0 |
 | `fact_order_items.product_sk` → `dim_products` | 0 |
 | `fact_order_items.seller_sk` → `dim_sellers` | 0 |
-| `fact_payments.order_id` → `fact_orders` | 0 |
+| `fact_payments.order_id` → `fact_orders.order_id` | 0 |
 | `dim_sellers.geography_sk` → `dim_geography` | 0 |
 
 All eleven relationships passed.
 
-### 6.2 Join cardinality validation
+### 7.2 Join cardinality validation
 
 Dimension and fact joins were also tested to identify unintended row multiplication.
 
@@ -302,11 +461,11 @@ All four tested join scenarios preserved their original record counts.
 
 This confirms that the tested relationships did not introduce unintended row multiplication.
 
-## 7. Source-to-Target Reconciliation
+## 8. Source-to-Target Reconciliation
 
 Source-to-target reconciliation was performed to confirm that the Gold transformations preserved important record counts and financial measures.
 
-### 7.1 Order items
+### 8.1 Order items
 
 The Silver `order_items` source and Gold `fact_order_items` were compared.
 
@@ -320,7 +479,7 @@ Validation results:
 
 No financial differences were introduced by the Gold transformation.
 
-### 7.2 Payments
+### 8.2 Payments
 
 The Silver `order_payments` source and Gold `fact_payments` were compared.
 
@@ -333,7 +492,7 @@ Validation results:
 
 No payment records or payment value totals were lost during Gold transformation.
 
-### 7.3 Orders
+### 8.3 Orders
 
 The Silver `orders` source and Gold `fact_orders` were compared at the order grain.
 
@@ -345,13 +504,13 @@ Validation results:
 
 The order-level source records were retained.
 
-## 8. Known Source Data Issues
+## 9. Known Source Data Issues
 
 The following observations were identified during profiling and cross-fact reconciliation.
 
 These are documented source-data exceptions. They were not silently corrected or removed from the Gold model.
 
-### 8.1 Orders without order items
+### 9.1 Orders without order items
 
 There are 775 orders in `fact_orders` without corresponding records in `fact_order_items`.
 
@@ -374,7 +533,7 @@ These records are retained in the order fact because the existence of an order r
 
 The absence of items is documented rather than treated as a reason to discard the order.
 
-### 8.2 Orders without payment records
+### 9.2 Orders without payment records
 
 One delivered order has no corresponding record in the source payment dataset.
 
@@ -395,7 +554,7 @@ This was verified against the Silver `order_payments` dataset.
 
 The order remains in `fact_orders`. No artificial payment record is generated.
 
-### 8.3 Payment reconciliation differences
+### 9.3 Payment reconciliation differences
 
 A per-order reconciliation compared:
 
@@ -438,7 +597,7 @@ The current project does not apply adjustments or imputation to force these amou
 
 The original item and payment facts are preserved independently.
 
-### 8.4 Product category completeness
+### 9.4 Product category completeness
 
 The product dimension contains 32,951 products.
 
@@ -453,7 +612,7 @@ These values are preserved in the dimension.
 
 The category translation is performed using a left join, ensuring that missing translations do not remove products.
 
-### 8.5 Geographic coverage
+### 9.5 Geographic coverage
 
 The geolocation source does not contain exact matches for every customer and seller geographic combination.
 
@@ -472,13 +631,13 @@ The dimension represents geographic identity, while the geolocation dataset prov
 
 These are related but different concepts.
 
-## 9. Future Data Quality and Anomaly Analysis
+## 10. Future Data Quality and Anomaly Analysis
 
 The source-data findings provide opportunities for additional analytical work.
 
 They are not currently treated as reasons to alter the Gold model.
 
-### 9.1 Payment reconciliation dashboard
+### 10.1 Payment reconciliation dashboard
 
 A future dashboard could analyze payment discrepancies by:
 
@@ -492,7 +651,7 @@ A future dashboard could analyze payment discrepancies by:
 
 This could help identify patterns and prioritize further investigation.
 
-### 9.2 Missing-record monitoring
+### 10.2 Missing-record monitoring
 
 Potential future checks include:
 
@@ -501,7 +660,7 @@ Potential future checks include:
 - Orders with unexpected combinations of status and missing lifecycle timestamps.
 - Changes in the frequency of these exceptions across source deliveries.
 
-### 9.3 Completeness monitoring
+### 10.3 Completeness monitoring
 
 Further analysis could track:
 
@@ -510,7 +669,7 @@ Further analysis could track:
 - Geographic combinations without exact geolocation matches.
 - Changes in missing-value rates across future source deliveries.
 
-### 9.4 Automated quality controls
+### 10.4 Automated quality controls
 
 Future engineering work could turn selected validation checks into automated pipeline expectations or tests.
 
@@ -523,13 +682,13 @@ Potential controls include:
 - Financial measure reconciliation.
 - Threshold-based anomaly alerts.
 
-The current project has implemented Silver pipeline expectations for selected record-level checks and completed the documented Gold validation checks. Scheduled monitoring and a fully automated testing framework are not yet implemented.
+The current project has implemented Silver and Gold pipeline expectations for selected record-level checks and completed the documented Gold structural and integration validation checks. Scheduled monitoring and a fully automated testing framework are not yet implemented.
 
-## 10. Validation Status and Limitations
+## 11. Validation Status and Limitations
 
 The completed Silver layer provides explicit schemas, configured transformations, data quality flags and pipeline expectations for selected quality conditions.
 
-The completed Gold layer has passed its structural validation:
+The completed Gold layer has passed its documented structural and integration validation:
 
 - Expected grains and row counts verified.
 - Required keys checked for nulls and duplicates.
@@ -538,6 +697,7 @@ The completed Gold layer has passed its structural validation:
 - Eleven foreign key relationships passed orphan-record checks.
 - Four join cardinality scenarios preserved row counts.
 - Source-to-Gold item and payment totals reconciled.
+- Gold pipeline execution completed successfully with its configured validation stages.
 
 Known source-data exceptions remain documented and preserved.
 
@@ -545,11 +705,15 @@ The current validation represents checks performed against the available histori
 
 The Silver expectation registry currently uses warning rules for its configured checks. Drop and fail rules are defined as separate categories but are not currently populated.
 
-The current Silver checks also do not represent a complete set of business-specific validity rules. For example, successful numeric conversion does not automatically establish that a value is within an acceptable business range.
+Gold uses a separate expectation registry with dataset-specific warning, drop and fail categories. The fact quality rules currently use warning behavior so that source records are retained while validation issues remain observable.
 
-Those behaviors will require additional testing as incremental processing, orchestration and automated quality controls are implemented.
+The current Silver and Gold checks also do not represent a complete set of business-specific validity rules. For example, successful numeric conversion does not automatically establish that a value is within an acceptable business range.
 
-## 11. Future Work
+Pipeline expectations are not a replacement for independent integration validation. The separate reconciliation and cardinality checks are necessary to verify that the modeled data preserves the intended business grains and measures.
+
+The project does not currently include a dedicated automated test suite, scheduled quality monitoring or automated alerting.
+
+## 12. Future Work
 
 Planned improvements include:
 

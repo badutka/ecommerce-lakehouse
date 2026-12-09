@@ -1,11 +1,14 @@
 # transformations/gold_transformations.py
 
 from functools import reduce
-from operator import or_
 
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
+
+# ============================================================
+# SHARED HELPERS
+# ============================================================
 
 def _validate_columns(
     df: DataFrame,
@@ -20,6 +23,10 @@ def _validate_columns(
             f"Missing required columns: {sorted(missing)}"
         )
 
+
+# ============================================================
+# DIMENSION TRANSFORMATIONS
+# ============================================================
 
 def _transform_geography(
     source_data: dict[str, DataFrame],
@@ -79,7 +86,7 @@ def _transform_customers(
 
     customers = source_data["customers"]
 
-    customer_dimension = (
+    return (
         customers
         .select("customer_unique_id")
         .distinct()
@@ -91,8 +98,6 @@ def _transform_customers(
             ),
         )
     )
-
-    return customer_dimension
 
 
 def _transform_products(
@@ -109,7 +114,7 @@ def _transform_products(
         "category_translation"
     ]
 
-    product_dimension = (
+    return (
         products.alias("p")
         .join(
             category_translation.alias("t"),
@@ -142,8 +147,6 @@ def _transform_products(
         )
     )
 
-    return product_dimension
-
 
 def _transform_sellers(
     source_data: dict[str, DataFrame],
@@ -158,13 +161,10 @@ def _transform_sellers(
     sellers = source_data["sellers"]
     geography = source_data["geography"]
 
-    seller_source = sellers.alias("s")
-    geography_source = geography.alias("g")
-
-    seller_dimension = (
-        seller_source
+    return (
+        sellers.alias("s")
         .join(
-            geography_source,
+            geography.alias("g"),
             (
                 F.col("s.seller_zip_code_prefix")
                 == F.col("g.zip_code_prefix")
@@ -191,8 +191,6 @@ def _transform_sellers(
             ),
         )
     )
-
-    return seller_dimension
 
 
 def _transform_date(
@@ -239,7 +237,6 @@ def _transform_date(
         F.max("date").alias("max_date"),
     )
 
-    # Generate every calendar date in the range.
     date_dimension = date_bounds.select(
         F.explode(
             F.sequence(
@@ -300,28 +297,264 @@ def _transform_date(
     return date_dimension
 
 
+# ============================================================
+# FACT TRANSFORMATIONS
+# ============================================================
+
+def _transform_fact_orders(
+    source_data: dict[str, DataFrame],
+) -> DataFrame:
+    """
+    Build one fact row per order_id.
+
+    Customer and date dimension lookups use left joins so
+    orders and nullable dates are preserved.
+    """
+
+    orders = source_data["orders"]
+    customers = source_data["customers"]
+
+    dim_customers = source_data["dim_customers"]
+    dim_geography = source_data["dim_geography"]
+    dim_date = source_data["dim_date"]
+
+    # --------------------------------------------------------
+    # Customer lookup
+    # --------------------------------------------------------
+
+    customer_lookup = (
+        customers.alias("c")
+        .join(
+            dim_customers.alias("dc"),
+            F.col("c.customer_unique_id")
+            == F.col("dc.customer_unique_id"),
+            how="left",
+        )
+        .join(
+            dim_geography.alias("dg"),
+            (
+                F.col("c.customer_zip_code_prefix")
+                == F.col("dg.zip_code_prefix")
+            )
+            & (
+                F.col("c.customer_city")
+                == F.col("dg.city")
+            )
+            & (
+                F.col("c.customer_state")
+                == F.col("dg.state")
+            ),
+            how="left",
+        )
+        .select(
+            F.col("c.customer_id"),
+            F.col("dc.customer_sk"),
+            F.col("dg.geography_sk").alias(
+                "customer_geography_sk"
+            ),
+        )
+    )
+
+    # --------------------------------------------------------
+    # Date lookups
+    # --------------------------------------------------------
+
+    date_roles = [
+        (
+            "purchase",
+            "order_purchase_timestamp",
+            "purchase_date_sk",
+        ),
+        (
+            "approval",
+            "order_approved_at",
+            "approval_date_sk",
+        ),
+        (
+            "carrier",
+            "order_delivered_carrier_date",
+            "carrier_date_sk",
+        ),
+        (
+            "delivery",
+            "order_delivered_customer_date",
+            "delivery_date_sk",
+        ),
+        (
+            "estimated",
+            "order_estimated_delivery_date",
+            "estimated_delivery_date_sk",
+        ),
+    ]
+
+    _validate_columns(
+        orders,
+        [
+            timestamp_column
+            for _, timestamp_column, _ in date_roles
+        ],
+    )
+
+    orders_with_dates = orders.select(
+        "order_id",
+        *[
+            F.to_date(
+                F.col(timestamp_column)
+            ).alias(f"_{role}_date")
+            for role, timestamp_column, _ in date_roles
+        ],
+    )
+
+    for role, _, key_column in date_roles:
+
+        date_lookup = dim_date.select(
+            F.col("date").alias("_lookup_date"),
+            F.col("date_sk").alias(key_column),
+        )
+
+        orders_with_dates = (
+            orders_with_dates
+            .join(
+                date_lookup,
+                F.col(f"_{role}_date")
+                == F.col("_lookup_date"),
+                how="left",
+            )
+            .drop("_lookup_date")
+            .drop(f"_{role}_date")
+        )
+
+    # --------------------------------------------------------
+    # Assemble fact
+    # --------------------------------------------------------
+
+    return (
+        orders.alias("o")
+        .join(
+            customer_lookup.alias("cl"),
+            F.col("o.customer_id")
+            == F.col("cl.customer_id"),
+            how="left",
+        )
+        .join(
+            orders_with_dates.alias("od"),
+            F.col("o.order_id")
+            == F.col("od.order_id"),
+            how="left",
+        )
+        .select(
+            F.col("o.order_id"),
+            F.col("o.customer_id"),
+            F.col("cl.customer_sk"),
+            F.col("cl.customer_geography_sk"),
+            F.col("o.order_status"),
+            F.col("od.purchase_date_sk"),
+            F.col("od.approval_date_sk"),
+            F.col("od.carrier_date_sk"),
+            F.col("od.delivery_date_sk"),
+            F.col("od.estimated_delivery_date_sk"),
+            F.col("o.order_purchase_timestamp"),
+            F.col("o.order_approved_at"),
+            F.col("o.order_delivered_carrier_date"),
+            F.col("o.order_delivered_customer_date"),
+            F.col("o.order_estimated_delivery_date"),
+        )
+    )
+
+
+def _transform_fact_order_items(
+    source_data: dict[str, DataFrame],
+) -> DataFrame:
+    """
+    Build one fact row per (order_id, order_item_id).
+
+    Product and seller lookups use left joins to preserve
+    every source order-item row.
+    """
+
+    order_items = source_data["order_items"]
+    dim_products = source_data["dim_products"]
+    dim_sellers = source_data["dim_sellers"]
+
+    return (
+        order_items.alias("oi")
+        .join(
+            dim_products.alias("p"),
+            F.col("oi.product_id")
+            == F.col("p.product_id"),
+            how="left",
+        )
+        .join(
+            dim_sellers.alias("s"),
+            F.col("oi.seller_id")
+            == F.col("s.seller_id"),
+            how="left",
+        )
+        .select(
+            F.col("oi.order_id"),
+            F.col("oi.order_item_id"),
+            F.col("oi.product_id"),
+            F.col("p.product_sk"),
+            F.col("oi.seller_id"),
+            F.col("s.seller_sk"),
+            F.col("oi.shipping_limit_date"),
+            F.col("oi.price"),
+            F.col("oi.freight_value"),
+        )
+    )
+
+
+def _transform_fact_payments(
+    source_data: dict[str, DataFrame],
+) -> DataFrame:
+    """
+    Build one fact row per (order_id, payment_sequential).
+
+    Payments remain at their original grain. The fact_orders
+    dependency is used for validation, not joined here.
+    """
+
+    order_payments = source_data["order_payments"]
+
+    return order_payments.select(
+        "order_id",
+        "payment_sequential",
+        "payment_type",
+        "payment_installments",
+        "payment_value",
+    )
+
+
+# ============================================================
+# MAIN TRANSFORMATION DISPATCHER
+# ============================================================
+
 def transform_gold_dataframe(
     table_name: str,
     source_data: dict[str, DataFrame],
 ) -> DataFrame:
     """
-    Transform source DataFrames into their Gold dimension
-    representation.
-
-    Shared entry point with table-specific transformations.
+    Shared entry point for Gold dimension and fact
+    transformations.
     """
 
     transformations = {
+        # Dimensions
         "dim_geography": _transform_geography,
         "dim_customers": _transform_customers,
         "dim_products": _transform_products,
         "dim_sellers": _transform_sellers,
         "dim_date": _transform_date,
+
+        # Facts
+        "fact_orders": _transform_fact_orders,
+        "fact_order_items": _transform_fact_order_items,
+        "fact_payments": _transform_fact_payments,
     }
 
     if table_name not in transformations:
         raise ValueError(
-            f"Unknown Gold dimension: {table_name}"
+            f"Unknown Gold dataset: {table_name}"
         )
 
     return transformations[table_name](source_data)
