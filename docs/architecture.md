@@ -11,10 +11,10 @@ It covers:
 - The Raw, Bronze, Silver and Gold layers.
 - The shared Lakeflow Spark Declarative Pipeline.
 - Dataset dependencies and execution flow.
-- The distinction between data lineage and the dimensional model.
+- Data lineage and its different levels.
 - Architectural boundaries and current limitations.
 
-The document describes the architecture as implemented. It does not present planned capabilities such as incremental ingestion, streaming or automated orchestration as existing features.
+The document focuses on how the platform is organized and how its components relate to one another. Implementation details, transformation patterns and development practices are covered in [Engineering](engineering.md).
 
 ## 2. Architecture Overview
 
@@ -53,7 +53,7 @@ flowchart TD
 
 The Raw layer contains the source files. Bronze, Silver and Gold are registered as datasets within the same Lakeflow Spark Declarative Pipeline.
 
-The diagram represents the logical data flow. It does not imply that each layer is deployed as an independent pipeline or that Gold is a separate pipeline resource.
+The diagram represents logical data flow. It does not imply that each layer is deployed as an independent pipeline or that Gold is a separate pipeline resource.
 
 ## 3. Platform and Storage Organization
 
@@ -133,7 +133,7 @@ Silver retains source business identifiers and relevant source attributes so tha
 
 ### 4.4 Gold
 
-Gold contains the analytical dimensional model:
+Gold contains the analytical dimensional model.
 
 **Dimensions**
 
@@ -208,7 +208,7 @@ The main Gold relationships include:
 | `fact_order_items` | Silver order items; `dim_products` and `dim_sellers` |
 | `fact_payments` | Silver payments and `fact_orders` |
 
-These dependencies allow the dimensions and facts to be built from their required Silver inputs and other Gold datasets.
+These dependencies allow dimensions and facts to be built from their required Silver inputs and other Gold datasets.
 
 For example, `fact_orders` resolves customer, geography and lifecycle date keys through its dimension dependencies. `fact_order_items` resolves product and seller keys. `fact_payments` uses the order fact as its order reference.
 
@@ -268,19 +268,45 @@ For this project, lineage can be considered at three levels.
 | Dataset-level lineage | Dependencies between individual pipeline datasets |
 | Column-level lineage | How selected source attributes contribute to downstream columns |
 
-The layer-level and dataset-level flow is represented by the architecture and dependency diagrams in this document.
+### 7.1 Layer-level lineage
 
-Column-level lineage can be explored through Unity Catalog lineage capabilities where available. Selected examples, such as order and payment fields, can help demonstrate how source attributes flow into the Gold facts.
+Layer-level lineage describes the overall movement of data:
+
+`Olist CSV files → Bronze → Silver → Gold`
+
+This flow is represented by the architecture diagrams in this document and the pipeline graph showcased in the [README](../README.md).
+
+### 7.2 Dataset-level lineage
+
+Dataset-level lineage describes the dependencies between individual datasets.
+
+For example:
+
+- Silver `orders` contributes to `fact_orders`.
+- Silver `order_items` contributes to `fact_order_items`.
+- Silver `order_payments` contributes to `fact_payments`.
+- Gold dimensions provide surrogate keys to the corresponding fact tables.
+- `fact_orders` provides the order reference used by `fact_payments`.
+
+These dependencies are declared within the Lakeflow pipeline and allow the framework to establish the execution graph.
+
+### 7.3 Column-level lineage
+
+Column-level lineage describes how individual output columns are derived from upstream attributes.
+
+Unity Catalog lineage capabilities can be used to explore these relationships for persisted datasets.
+
+Selected column-level lineage screenshots are maintained in [Data Modeling](data_modeling.md), alongside the corresponding Gold table descriptions.
 
 The dimensional model ERD serves a different purpose: it describes Gold table structure and relationships, not the complete transformation lineage from source files.
 
-### 7.1 Lineage boundaries
+### 7.4 Lineage boundaries
 
-The current project documents the logical dataset dependencies and the intended layer flow.
+The project documents the logical dataset dependencies and includes selected Unity Catalog column-level lineage examples.
 
-It does not include a complete set of captured column-level lineage screenshots in this document.
+The lineage screenshots are intended to reflect the actual persisted implementation rather than manually inferred transformations.
 
-Any screenshots added later should be taken from the actual Unity Catalog lineage interface and should reflect the persisted implementation rather than a manually inferred diagram.
+The documentation does not claim that every Gold column has been independently captured in a lineage screenshot.
 
 ## 8. Architecture Boundaries and Limitations
 
@@ -320,10 +346,10 @@ These are potential future extensions, not existing components of the platform.
 
 | Document | Scope |
 |---|---|
-| [README](../README.md) | Project overview, technology stack, implementation summary and current scope |
+| [README](../README.md) | Project overview, technology stack, implementation summary and showcase diagrams |
+| [Engineering](engineering.md) | Implementation organization, transformation patterns, processing behavior and development workflow |
 | [Data Modeling](data_modeling.md) | Gold table grains, surrogate keys, relationships and modeling rationale |
 | [Data Quality](data_quality.md) | Validation methodology, structural checks, reconciliation and source-data limitations |
-| [Engineering](engineering.md) | Implementation organization, processing behavior, validation practices and development workflow |
 
 ## 10. Summary
 

@@ -1,4 +1,3 @@
-
 # Data Quality, Validation and Source Data Limitations
 
 ## 1. Purpose

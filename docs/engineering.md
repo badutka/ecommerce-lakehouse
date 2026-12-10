@@ -8,16 +8,15 @@ It covers:
 
 - Repository and notebook organization.
 - Supporting implementation modules.
-- Pipeline registration and transformation patterns.
-- Full-refresh processing behavior.
+- Configuration-driven development patterns.
+- Pipeline registration and transformation organization.
+- Full-refresh processing and Delta storage.
 - Data quality and validation implementation.
 - Reproducibility and operational considerations.
 - Version control and development workflow.
 - Current engineering limitations and possible future improvements.
 
-The document distinguishes implemented engineering practices from capabilities that have not yet been developed.
-
-The detailed dimensional model is documented in [Data Modeling](data_modeling.md), while validation methods and observed data-quality findings are documented in [Data Quality](data_quality.md).
+The document focuses on how the pipeline is implemented and maintained. The overall platform architecture is described in [Architecture](architecture.md), the dimensional model in [Data Modeling](data_modeling.md), and validation methodology and results in [Data Quality](data_quality.md).
 
 ## 2. Development Environment and Technology
 
@@ -41,7 +40,9 @@ The source CSV files are stored in a Unity Catalog Volume at:
 
 The project does not currently use a direct Google Cloud Storage integration.
 
-## 3. Repository Organization
+## 3. Repository and Development Organization
+
+### 3.1 Repository structure
 
 The repository contains project documentation, Databricks notebooks and supporting repository files.
 
@@ -80,11 +81,9 @@ The repository provides a version-controlled record of the project implementatio
 
 Delta table contents remain data assets in Databricks. They are not committed to GitHub.
 
-The repository tree describes the files maintained in the project repository. It does not attempt to assign unverified paths to supporting modules or Databricks resources.
+The repository tree describes files maintained in the project repository. It does not assign unverified repository paths to supporting implementation modules or Databricks resources.
 
-## 4. Implementation Organization
-
-### 4.1 Layer-oriented development
+### 3.2 Layer-oriented development
 
 The project is organized around the medallion layers:
 
@@ -97,7 +96,9 @@ This organization separates source preservation, data preparation and analytical
 
 The layers are logically distinct but are registered within one Lakeflow Spark Declarative Pipeline.
 
-### 4.2 Bronze implementation
+## 4. Implementation Organization
+
+### 4.1 Bronze implementation
 
 Bronze ingests nine source datasets into Delta tables.
 
@@ -110,7 +111,7 @@ The ingestion process uses full-refresh/overwrite behavior against the available
 
 The current implementation does not maintain persistent batch identifiers, incremental file-processing state or a separate batch-control framework.
 
-### 4.3 Silver implementation
+### 4.2 Silver implementation
 
 Silver uses explicit schemas and shared configuration to define the nine structured datasets.
 
@@ -135,7 +136,7 @@ Quality flags make selected record-level issues observable without requiring all
 
 The current Silver expectation registry uses warning rules for its configured checks. Its drop and fail rule categories are currently empty.
 
-### 4.4 Gold implementation
+### 4.3 Gold implementation
 
 Gold uses a modular, configuration-driven implementation.
 
@@ -181,7 +182,11 @@ Explicit schemas are used to control the structure of Silver and Gold outputs.
 
 This avoids relying solely on inferred schemas and reduces the risk of unintended intermediate columns becoming part of published datasets.
 
+In Silver, final schema alignment selects the fields defined by the corresponding Silver schema.
+
 In Gold, final materialized views select the columns defined by the corresponding Gold schema.
+
+This makes the published table structures predictable and keeps intermediate technical columns separate from the business-facing outputs.
 
 ### 5.3 Dataset-specific transformation logic
 
@@ -213,7 +218,7 @@ This includes dependencies from Silver into Gold and dependencies between Gold d
 
 The implementation uses Lakeflow dependency mechanisms, including `dp.read()` where applicable, so the framework can infer the dataset graph.
 
-This is preferable to treating pipeline-managed upstream datasets as unrelated external tables because the declared dependencies allow Lakeflow to determine execution order.
+This allows Lakeflow to determine execution order based on the declared dependencies rather than relying on a manually maintained execution sequence.
 
 ### 6.3 Gold validation stages
 
