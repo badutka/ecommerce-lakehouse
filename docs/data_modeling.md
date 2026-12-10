@@ -1,11 +1,18 @@
-
 # Gold Layer – Data Modeling and Design Decisions
 
 ## 1. Purpose and Scope
 
 This document describes the dimensional model implemented in the Gold layer of the Olist E-Commerce Lakehouse.
 
-It explains the structure of the model, the grain of each table, key strategies, relationships, dimensional modeling decisions and potential future evolution.
+It explains:
+
+- The structure and grain of each Gold table.
+- Surrogate key strategies.
+- Dimension and fact table design.
+- Relationships and foreign keys.
+- Slowly Changing Dimension (SCD) strategy.
+- Modeling decisions and their rationale.
+- Column-level data lineage examples.
 
 The objective is not only to describe the resulting tables, but also to explain why they were designed this way.
 
@@ -15,8 +22,6 @@ The Gold layer is built from the cleaned and structured Silver datasets and cons
 - Three fact tables.
 
 The model is designed to support analytical workloads while preserving source identifiers, maintaining referential integrity and avoiding incorrect aggregation across different business-process grains.
-
-Bronze, Silver and Gold are implemented as datasets within a single Lakeflow Spark Declarative Pipeline. Gold consumes Silver datasets and declares its dependencies on other Gold datasets through Lakeflow dataset references.
 
 ## 2. Dimensional Model Overview
 
@@ -559,7 +564,7 @@ Type 2 is a potential future capability, not a requirement that should be implem
 
 ## 7. Relationships and Referential Integrity
 
-The Gold model contains eleven validated relationships.
+The Gold model contains eleven modeled relationships.
 
 | From | To | Relationship |
 |---|---|---|
@@ -579,154 +584,99 @@ All eleven relationships passed orphan-record checks.
 
 Join cardinality checks were also performed to ensure that dimension joins did not unexpectedly multiply fact records.
 
-## 8. Gold Pipeline Implementation
+Detailed validation results are maintained in [Data Quality](data_quality.md).
 
-### 8.1 Pipeline organization
+## 8. Gold Column-Level Data Lineage
 
-Gold is implemented within the same Lakeflow Spark Declarative Pipeline that registers Bronze and Silver.
+This section documents selected column-level lineage examples for the Gold tables.
 
-The implementation uses five supporting modules:
+The screenshots are intended to come from the Unity Catalog lineage interface and demonstrate how individual Gold columns relate to their upstream datasets and source attributes.
 
-| Module | Responsibility |
-|---|---|
-| `gold_config.py` | Defines the Gold dimension and fact configurations, source tables, dependencies and target names |
-| `gold_schemas.py` | Defines the output schemas for all Gold datasets |
-| `gold_validation.py` | Defines quality rules, generates validation flags and dispatches dataset-specific validation |
-| `gold_transformations.py` | Implements reusable transformation functions and dataset-specific dimension and fact logic |
-| `gold_pipeline.py` | Registers the Gold datasets and their validation and output stages with Lakeflow |
+Each Gold table has its own dedicated location for a lineage screenshot. Existing screenshots are retained, while placeholders are provided for the remaining tables.
 
-The configuration-driven approach keeps dataset registration consistent while allowing each dimension and fact to retain its own transformation and validation logic.
+### 8.1 `dim_customers`
 
-### 8.2 Dimension transformations
+**Grain:** One row per `customer_unique_id`.
 
-The five dimensions are registered from the shared Gold dimension configuration.
+**Key:** `customer_sk`, generated from `customer_unique_id`.
 
-Their transformations use the Silver datasets as inputs and, where required, other Gold datasets as dependencies.
+**Lineage screenshot**
 
-The dimension logic includes:
+![Unity Catalog column-level lineage – dim_customers](images/uc-lineage-dim-customers.png)
 
-- Customer identity resolution using `customer_unique_id`.
-- Construction of the combined customer and seller geography dimension.
-- Product enrichment with English category translations.
-- Seller geography lookup.
-- Generation of the date dimension from the order lifecycle timestamps.
-- Deterministic surrogate key generation.
+### 8.2 `dim_geography`
 
-### 8.3 Fact transformations
+**Grain:** One row per ZIP prefix, city and state combination.
 
-The three fact tables are registered from the Gold fact configuration.
+**Key:** `geography_sk`, generated from the structured geographic attributes.
 
-**`fact_orders`**
+**Lineage screenshot**
 
-The order transformation:
+![Unity Catalog column-level lineage – dim_geography](images/uc-lineage-dim-geography.png)
 
-- Starts from the Silver `orders` dataset.
-- Resolves customer records through the Silver `customers` dataset.
-- Looks up the customer surrogate key from `dim_customers`.
-- Resolves customer geography against `dim_geography`.
-- Derives date keys for the five order lifecycle timestamps.
-- Looks up the corresponding date surrogate keys from `dim_date`.
-- Retains the order grain and source order attributes.
+### 8.3 `dim_products`
 
-**`fact_order_items`**
+**Grain:** One row per `product_id`.
 
-The order-item transformation:
+**Key:** `product_sk`, generated from `product_id`.
 
-- Starts from the Silver `order_items` dataset.
-- Looks up product surrogate keys from `dim_products`.
-- Looks up seller surrogate keys from `dim_sellers`.
-- Retains the source order and item identifiers.
-- Preserves item measures and relevant attributes.
+**Lineage screenshot**
 
-**`fact_payments`**
+![Unity Catalog column-level lineage – dim_products](images/uc-lineage-dim-products.png)
 
-The payment transformation:
+### 8.4 `dim_sellers`
 
-- Starts from the Silver `order_payments` dataset.
-- Preserves the payment grain and source payment attributes.
-- Retains the source `order_id`.
-- Uses `fact_orders` as the reference dataset for relationship validation.
+**Grain:** One row per `seller_id`.
 
-The separate fact tables preserve their original grains and avoid combining multiple one-to-many relationships into a single flattened table.
+**Keys:** `seller_sk` and the geography foreign key `geography_sk`.
 
-### 8.4 Pipeline dependencies
+**Lineage screenshot**
 
-Dependencies between Gold datasets are declared through Lakeflow dataset references.
+![Unity Catalog column-level lineage – dim_sellers](images/uc-lineage-dim-sellers.png)
 
-For example:
+### 8.5 `dim_date`
 
-- `dim_sellers` depends on `dim_geography`.
-- `fact_orders` depends on `dim_customers`, `dim_geography` and `dim_date`.
-- `fact_order_items` depends on `dim_products` and `dim_sellers`.
-- `fact_payments` depends on `fact_orders`.
+**Grain:** One row per calendar date.
 
-Silver and Gold datasets are registered within the same Lakeflow pipeline. Gold reads its Silver inputs and Gold dependencies through Lakeflow dataset references rather than treating Gold outputs as unrelated external tables. This allows Lakeflow to establish the dataset dependency graph and determine execution order across the layers.
+**Key:** `date_sk`, represented as an integer in `YYYYMMDD` format.
 
-### 8.5 Validation and output stages
+**Lineage screenshot**
 
-The Gold pipeline separates intermediate validation from the published output.
+![Unity Catalog column-level lineage – dim_date](images/uc-lineage-dim-date.png)
 
-For each Gold dataset, the pipeline registers:
+### 8.6 `fact_orders`
 
-1. A temporary validation view.
-2. A final materialized view.
+**Grain:** One row per `order_id`.
 
-The temporary view applies the dataset transformation, generates validation flags and evaluates the configured Lakeflow expectations.
+**Key:** `order_id`, with foreign keys to customer, geography and the five date roles.
 
-The quality registry uses three categories:
+**Lineage screenshot**
 
-- `warn_rules`
-- `drop_rules`
-- `fail_rules`
+![Unity Catalog column-level lineage – fact_orders](images/uc-lineage-fact-orders.png)
 
-These categories provide a consistent structure for configuring quality behavior at the dataset level.
+### 8.7 `fact_order_items`
 
-The final materialized view reads the temporary validation view and selects only the columns defined in the corresponding Gold schema.
+**Grain:** One row per `order_id` and `order_item_id`.
 
-This design allows expectations to evaluate validation flags without exposing technical validation columns in the final dimensional model.
+**Key:** Composite key consisting of `order_id` and `order_item_id`.
 
-Temporary validation views are intermediate pipeline datasets rather than persisted Gold business tables.
+**Lineage screenshot**
 
-### 8.6 Full-refresh processing
+![Unity Catalog column-level lineage – fact_order_items](images/uc-lineage-fact-order-items.png)
 
-The Gold datasets use full-refresh batch processing as part of the overall Lakeflow pipeline execution.
+### 8.8 `fact_payments`
 
-The target datasets are rebuilt from the available Silver source data and their declared Gold dependencies.
+**Grain:** One row per `order_id` and `payment_sequential`.
 
-The current implementation does not use:
+**Key:** Composite key consisting of `order_id` and `payment_sequential`.
 
-- Streaming ingestion.
-- CDC.
-- Incremental fact loading.
-- Delta MERGE-based dimension updates.
-- SCD Type 2 processing.
-- Persistent incremental batch tracking.
+**Lineage screenshot**
 
-This approach is appropriate for the static Olist snapshot and keeps the implementation reproducible.
+![Unity Catalog column-level lineage – fact_payments](images/uc-lineage-fact-payments.png)
 
-## 9. Planned Model Visuals
+## 9. Future Modeling Considerations
 
-### 9.1 Gold dimensional model ERD
-
-<!-- TODO: Add the Gold dimensional model ERD.
-     Include all eight Gold tables, columns, data types,
-     primary keys and foreign key relationships.
-     Generate from the persisted Gold schemas. -->
-
-The ERD will describe the structure and relationships of the Gold model. It is distinct from the pipeline lineage graph.
-
-### 9.2 Column-level lineage examples
-
-<!-- TODO: Add Unity Catalog column-level lineage screenshots.
-     Suggested examples: fact_orders and fact_payments.
-     Show selected columns flowing from source through
-     Bronze, Silver and Gold. -->
-
-These examples will demonstrate how selected attributes are transformed through the lakehouse layers.
-
-## 10. Future Modeling and Engineering Considerations
-
-The current dimensional model provides a foundation for future platform enhancements.
+The current dimensional model provides a foundation for future platform and analytical enhancements.
 
 Potential areas of evolution include:
 
@@ -735,9 +685,9 @@ Potential areas of evolution include:
 - Reliable historical source snapshots.
 - Selective Type 2 history tracking when supported by source data.
 - Automated referential integrity and data quality tests.
-- Data lineage and column-level lineage documentation.
-- Further analytical models built on top of the Gold layer.
-
-Bronze, Silver and Gold are implemented within one Lakeflow Spark Declarative Pipeline. Further improvements to orchestration, incremental processing and automated testing remain outside the current implementation.
+- Further column-level lineage documentation.
+- Additional analytical models built on top of the Gold layer.
 
 Any future changes to the model should preserve clearly defined grain, stable key semantics and explicit relationship validation.
+
+The current model deliberately avoids introducing historical tracking or incremental-processing complexity without the source data and operational requirements to support it.

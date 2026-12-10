@@ -1,4 +1,3 @@
-
 # Olist E-Commerce Data Engineering Lakehouse
 
 ## Project Overview
@@ -14,11 +13,11 @@ The pipeline follows a medallion architecture, with separate Raw, Bronze, Silver
 - **Silver:** Cleaned, typed and validated datasets.
 - **Gold:** Curated dimensional model consisting of fact and dimension tables.
 
-The project focuses on practical data engineering fundamentals, including batch ingestion, data transformation, Delta Lake storage, Unity Catalog, Lakeflow Spark Declarative Pipelines, dimensional modeling, data quality, referential integrity and reproducibility.
+The project demonstrates practical data engineering fundamentals, including batch ingestion, data transformation, Delta Lake storage, Unity Catalog, Lakeflow Spark Declarative Pipelines, dimensional modeling, data quality, referential integrity and reproducibility.
 
 The source dataset is a static historical snapshot. The pipeline therefore uses **full-refresh batch processing**, rather than representing the data as a live or continuously changing source.
 
-**Project status:** Bronze, Silver and Gold implementations have been completed, persisted in Delta tables and validated. All three layers are implemented within a single Lakeflow Spark Declarative Pipeline. Supporting data modeling and data quality documentation is available in the repository.
+**Project status:** Bronze, Silver and Gold implementations have been completed, persisted in Delta tables and validated. All three layers are implemented within a single Lakeflow Spark Declarative Pipeline.
 
 ## Technology Stack
 
@@ -34,73 +33,146 @@ The source dataset is a static historical snapshot. The pipeline therefore uses 
 
 The source CSV files are stored in a Unity Catalog Volume. Google Cloud Storage integration has not been established as part of the current implementation.
 
-## Project Documentation
+## Architecture Showcase
 
-The README provides an overview of the project. Detailed technical documentation is maintained separately.
+The following diagram illustrates the implemented pipeline from source files through the three Delta layers.
 
-| Document | Description |
-|---|---|
-| [Data Modeling](docs/data_modeling.md) | Gold dimensional model, table grains, surrogate keys, relationships and modeling rationale |
-| [Data Quality](docs/data_quality.md) | Validation methodology, integrity checks, reconciliation findings and known source-data limitations |
-| `docs/architecture.md` | Architecture, pipeline organization, dataset dependencies and data lineage |
-| `docs/engineering.md` | Pipeline implementation, execution, validation practices, development workflow and engineering limitations |
+![Lakehouse Pipeline Graph](docs/images/lakeflow-full-dag.png)
 
-The data modeling and data quality documents describe the implemented work. Architecture and engineering documentation will be developed as part of the final end-to-end project review.
+The project uses the catalog `lakehouse`, organized into the schemas `raw`, `bronze`, `silver` and `gold`.
 
-## Architecture
+Bronze, Silver and Gold are registered as datasets within one Lakeflow Spark Declarative Pipeline. Dependencies between datasets are declared through Lakeflow dataset references, allowing the framework to establish the execution graph.
 
-The project follows the medallion architecture:
-
-```mermaid
-flowchart LR
-    A["Olist CSV Sources"] --> B["Raw"]
-    B --> C["Bronze"]
-    C --> D["Silver"]
-    D --> E["Gold"]
-
-    subgraph Lakehouse["Databricks Lakehouse"]
-        B
-        C
-        D
-        E
-    end
-
-    E --> F["Analytics-Ready Data"]
-```
-
-The layers are organized in the Unity Catalog catalog `lakehouse`, using the schemas `raw`, `bronze`, `silver` and `gold`.
+### Medallion Architecture
 
 | Layer | Responsibility |
 |---|---|
 | Raw | Original source CSV files stored in a Unity Catalog Volume |
-| Bronze | Source data ingested into Delta tables while retaining original fields and ingestion metadata |
+| Bronze | Source data ingested into Delta tables with ingestion metadata |
 | Silver | Cleaned, typed, deduplicated where applicable, and validated datasets |
 | Gold | Curated dimensional model consisting of fact and dimension tables |
 
-### Raw
+### Gold Dimensional Model
 
-The original Olist CSV files are stored in the Unity Catalog Volume:
+The Gold layer consists of five dimensions and three fact tables.
 
-`/Volumes/lakehouse/raw/olist_source`
+```mermaid
+erDiagram
 
-The Raw layer preserves the source files used by the ingestion process.
+    dim_customers {
+        string customer_sk PK
+        string customer_unique_id
+    }
 
-### Bronze
+    dim_geography {
+        string geography_sk PK
+        string zip_code_prefix
+        string city
+        string state
+    }
 
-All nine source datasets are ingested into Delta tables.
+    dim_products {
+        string product_sk PK
+        string product_id
+        string product_category_name
+        string product_category_name_english
+        integer product_name_length
+        integer product_description_length
+        integer product_photos_qty
+        double product_weight_g
+        double product_length_cm
+        double product_height_cm
+        double product_width_cm
+    }
 
-The Bronze layer preserves the original source fields, initially represented as strings, and adds ingestion metadata:
+    dim_sellers {
+        string seller_sk PK
+        string seller_id
+        string geography_sk FK
+    }
 
-- `ingestion_timestamp`
-- `source_file`
+    dim_date {
+        integer date_sk PK
+        date date
+        integer year
+        integer quarter
+        integer month
+        string month_name
+        integer day_of_month
+        integer day_of_week
+        string day_name
+        integer week_of_year
+        boolean is_weekend
+    }
 
-The metadata provides basic ingestion provenance. The current implementation uses full-refresh/overwrite processing; it does not implement persistent batch tracking or incremental file processing.
+    fact_orders {
+        string order_id PK
+        string customer_id
+        string customer_sk FK
+        string customer_geography_sk FK
+        string order_status
+        integer purchase_date_sk FK
+        integer approval_date_sk FK
+        integer carrier_date_sk FK
+        integer delivery_date_sk FK
+        integer estimated_delivery_date_sk FK
+        timestamp order_purchase_timestamp
+        timestamp order_approved_at
+        timestamp order_delivered_carrier_date
+        timestamp order_delivered_customer_date
+        timestamp order_estimated_delivery_date
+    }
 
-The implementation does not currently generate a `batch_id`. Although batch identifiers could be introduced as part of a future ingestion-tracking design, persistent batch tracking is outside the current project scope.
+    fact_order_items {
+        string order_id PK
+        integer order_item_id PK
+        string product_id
+        string product_sk FK
+        string seller_id
+        string seller_sk FK
+        timestamp shipping_limit_date
+        double price
+        double freight_value
+    }
+
+    fact_payments {
+        string order_id PK
+        integer payment_sequential PK
+        string payment_type
+        integer payment_installments
+        double payment_value
+    }
+
+    dim_customers ||--o{ fact_orders : "customer_sk"
+    dim_geography ||--o{ fact_orders : "customer_geography_sk"
+    dim_date ||--o{ fact_orders : "purchase_date_sk"
+    dim_date ||--o{ fact_orders : "approval_date_sk"
+    dim_date ||--o{ fact_orders : "carrier_date_sk"
+    dim_date ||--o{ fact_orders : "delivery_date_sk"
+    dim_date ||--o{ fact_orders : "estimated_delivery_date_sk"
+    dim_products ||--o{ fact_order_items : "product_sk"
+    dim_sellers ||--o{ fact_order_items : "seller_sk"
+    fact_orders ||--o{ fact_payments : "order_id"
+    dim_geography ||--o{ dim_sellers : "geography_sk"
+```
+
+The model keeps orders, order items and payments at separate business grains to prevent unintended row multiplication and double counting.
+
+It uses deterministic SHA-256 surrogate keys for the applicable dimensions, an integer `YYYYMMDD` key for the date dimension, and a shared role-playing date dimension for order lifecycle analysis.
+
+See [Data Modeling](docs/data_modeling.md) for the complete modeling rationale, table grains, key strategies and relationships.
+
+## Implementation Summary
+
+| Layer | Source / Output | Implementation |
+|---|---|---|
+| Bronze | 9 Olist source datasets | Full-refresh Delta ingestion with source and ingestion metadata |
+| Silver | 9 structured Delta tables | Explicit schemas, type conversion, cleansing, quality flags and validation |
+| Gold | 5 dimensions and 3 fact tables | Dimensional modeling, surrogate keys, relationship validation and materialized views |
 
 ### Silver
 
-The Silver layer contains nine cleaned and structured Delta tables:
+The Silver layer provides nine structured datasets:
 
 - `orders`
 - `order_items`
@@ -112,34 +184,9 @@ The Silver layer contains nine cleaned and structured Delta tables:
 - `geolocation`
 - `product_category_name_translation`
 
-The Silver layer is implemented using PySpark and Lakeflow Spark Declarative Pipelines. The table definitions are registered dynamically from a shared configuration, while transformation logic, schemas and quality rules are maintained in separate utility modules.
-
-Transformations include:
-
-- Explicit schema definition for each Silver table.
-- String trimming and conversion of empty strings to nulls.
-- Configured uppercase and lowercase normalization.
-- Controlled conversion of numeric and timestamp columns.
-- Invalid-cast detection through generated quality flags.
-- Missing-value flags for configured fields.
-- Order lifecycle chronology checks.
-- Primary and composite key validation.
-- Geolocation range validation.
-- Geolocation duplicate removal using configured columns.
-- Final schema alignment to explicitly defined Silver schemas.
-- Preservation of source identifiers and ingestion metadata.
-
-Numeric and timestamp conversions use controlled casting so that invalid values can be identified rather than silently accepted as valid typed values. The transformations add flags to make missing values, invalid conversions and selected consistency issues visible to downstream users.
-
-Primary-key validation identifies missing and duplicate keys. These checks do not automatically remove records from the other Silver tables. Geolocation is the exception: exact duplicate combinations across its configured deduplication columns are removed.
-
-The Silver tables retain the source business identifiers and relevant source attributes while providing consistent data types and structures for Gold modeling.
+Transformations include string normalization, controlled numeric and timestamp conversion, missing-value and invalid-cast flags, primary-key validation, order lifecycle chronology checks, geolocation range validation and configured geolocation deduplication.
 
 ### Gold
-
-The Gold layer contains a dimensional model designed to support analytical queries and downstream data consumption.
-
-It consists of five dimensions and three fact tables.
 
 **Dimensions**
 
@@ -155,141 +202,67 @@ It consists of five dimensions and three fact tables.
 - `fact_order_items`
 - `fact_payments`
 
-The fact tables represent different business grains. Keeping orders, order items and payments separate avoids unintended row multiplication and double counting when the tables are combined for analysis.
+The dimensions provide descriptive context, while the fact tables preserve their respective business-process grains.
 
-The model uses deterministic SHA-256 surrogate keys for the applicable dimensions and an integer `YYYYMMDD` key for the date dimension. A shared role-playing date dimension supports multiple order lifecycle dates. The dimensions currently use Type 1 semantics.
+Gold transformations, schemas, validation and pipeline registration are organized into separate supporting modules.
 
-Gold is implemented using PySpark within the same Lakeflow Spark Declarative Pipeline as Bronze and Silver. Dataset configuration, schemas, validation rules, transformations and pipeline registration are maintained in separate modules.
+## Validation Highlights
 
-The Gold implementation uses five supporting modules:
+The completed Gold implementation was validated after persistence to Delta tables.
 
-- `gold_config.py`
-- `gold_schemas.py`
-- `gold_validation.py`
-- `gold_transformations.py`
-- `gold_pipeline.py`
+- All eight Gold tables were checked against their expected grains.
+- Primary and composite key uniqueness and completeness were validated.
+- Deterministic surrogate key generation was checked.
+- All eleven modeled foreign key relationships passed orphan-record checks.
+- Four tested join scenarios preserved their original row counts.
+- Order-item record counts and financial measures reconciled with Silver.
+- Payment record counts and payment totals reconciled with Silver.
 
-The pipeline registers the five dimensions and three facts from shared dataset configurations. Dimension and fact transformations are handled through reusable dispatch functions, while dataset-specific logic is kept separate.
+Validation also identified source-data exceptions, including:
 
-Gold validation uses intermediate temporary views. These views contain the transformed data and generated validation flags, with Lakeflow expectations applied to the configured quality rules. Final Gold materialized views read from the validation views and select only the columns defined by the corresponding Gold schema. This keeps technical validation columns out of the published dimensional model.
+- 775 orders without corresponding order-item records.
+- One delivered order without payment records.
+- 303 payment reconciliation differences among 98,665 comparable orders.
+- 610 products without an assigned category.
+- Geographic combinations without exact geolocation matches.
 
-Dependencies between Gold datasets are declared through pipeline dataset references, allowing Lakeflow to establish the execution graph. Dependencies between the layers and Gold datasets are managed within the same pipeline.
+These exceptions are preserved and documented rather than silently corrected or removed.
 
-See [Data Modeling Documentation](docs/data_modeling.md) for the detailed modeling rationale, table grains, key strategies and relationships.
+See [Data Quality](docs/data_quality.md) for detailed validation results, reconciliation methodology and source-data findings.
 
-## Pipeline Implementation Summary
+## Project Documentation
 
-| Layer | Source / Output | Implementation |
-|---|---|---|
-| Bronze | 9 Olist source datasets | Full-refresh Delta ingestion with source and ingestion metadata |
-| Silver | 9 structured Delta tables | Lakeflow Spark Declarative Pipelines, explicit schemas, type conversion, cleansing, quality flags and validation |
-| Gold | 5 dimensions and 3 fact tables | Lakeflow Spark Declarative Pipeline, dimensional modeling, surrogate keys, relationship validation and materialized views |
+Detailed technical documentation is maintained separately to avoid duplicating explanations across files.
 
-Bronze, Silver and Gold have been implemented and persisted as Delta tables.
-
-The current processing approach uses full-refresh batch processing. Each execution rebuilds the relevant target tables from the available historical source data rather than processing only new or changed records.
-
-Bronze, Silver and Gold are registered as datasets within the same Lakeflow Spark Declarative Pipeline. They are not deployed as separate pipeline resources.
-
-Dependencies between datasets are declared through Lakeflow dataset references. This allows Lakeflow to establish the execution graph across the layers and determine the required execution order.
-
-The approach is appropriate for the static dataset and keeps the implementation straightforward and reproducible.
-
-## Key Design Decisions
-
-Several modeling and engineering decisions were made deliberately rather than simply following a generic dimensional modeling template.
-
-| Decision | Rationale |
+| Document | Description |
 |---|---|
-| Deterministic surrogate keys | Hash-based keys provide reproducible identifiers derived from stable business attributes. |
-| Composite geography identity | ZIP prefix alone is insufficient to identify a geographic combination; ZIP prefix, city and state are considered together. |
-| Customer dimension grain | `customer_unique_id` represents the underlying shopper, whereas multiple `customer_id` values can refer to the same shopper. |
-| Shared date dimension | A single date dimension supports multiple order lifecycle dates through role-playing foreign keys. |
-| Separate fact tables | Different grains prevent incorrect joins and double counting when analyzing orders, items and payments. |
-| Type 1 dimension semantics | The historical snapshot does not provide sufficient evidence to reconstruct reliable historical attribute changes. |
-| Explicit Silver schemas | Defined schemas make the Silver output structure predictable and prevent unintended intermediate columns from becoming part of the published tables. |
-| Configurable Silver transformations | Shared table configuration separates table-specific transformation requirements from reusable transformation logic. |
-| Configurable Gold datasets and schemas | Shared configuration and schema registries keep dataset registration and output structures consistent across dimensions and facts. |
-| Gold validation views | Intermediate views allow quality expectations to evaluate generated validation flags without exposing those technical columns in final Gold tables. |
-| Quality flags rather than automatic deletion | Missing, invalid and duplicate-key conditions remain observable instead of automatically removing records from every Silver dataset. |
-| Geolocation deduplication | Exact duplicate combinations are removed using the configured geographic columns. |
-
-The detailed reasoning and implementation decisions are documented in [`docs/data_modeling.md`](docs/data_modeling.md).
-
-## Gold Layer Validation
-
-The Gold layer was validated after persistence to Delta tables.
-
-### Table volumes
-
-| Table | Rows |
-|---|---:|
-| `dim_geography` | 15,249 |
-| `dim_customers` | 96,096 |
-| `dim_products` | 32,951 |
-| `dim_sellers` | 3,095 |
-| `dim_date` | 800 |
-| `fact_orders` | 99,441 |
-| `fact_order_items` | 112,650 |
-| `fact_payments` | 103,886 |
-
-### Validation performed
-
-- Expected table grains and row counts.
-- Primary and composite key uniqueness.
-- Null checks on required identifiers and keys.
-- Surrogate key generation consistency.
-- Foreign key integrity across all eleven modeled relationships.
-- Join cardinality checks to detect unintended row multiplication.
-- Source-to-Gold reconciliation for order items and payments, including monetary totals.
-- Pipeline-level data quality expectations on configured validation flags.
-
-All eleven foreign key relationships passed orphan-record checks. Four tested join cardinality scenarios preserved their original row counts.
-
-Financial reconciliation also identified discrepancies already present in the source dataset. These were retained and documented rather than silently adjusted.
-
-The Gold pipeline includes validation logic and Lakeflow expectations. These provide pipeline-level quality observability, but do not replace the separate reconciliation and integration checks documented here.
-
-See [Data Quality Documentation](docs/data_quality.md) for the validation methodology, detailed findings and reconciliation results.
-
-## Known Source Data Issues
-
-Data validation identified several source-data limitations.
-
-| Issue | Finding |
-|---|---|
-| Orders without items | 775 orders |
-| Orders without payments | 1 delivered order |
-| Payment reconciliation | 303 differences among 98,665 comparable orders |
-| Missing product categories | 610 products |
-| Missing English category translations | 2 categories |
-| Missing exact geolocation matches | 176 customer and 135 seller geographic combinations |
-
-Financial reconciliation differences were calculated by comparing aggregated payment values against aggregated item prices and freight values at the order grain.
-
-These exceptions are preserved rather than silently corrected or removed. They are not automatically interpreted as pipeline failures or evidence of financial misconduct.
-
-The findings provide opportunities for further investigation in a downstream analytics project, including:
-
-- Payment discrepancies by amount and direction.
-- Payment type and installment count.
-- Order status and purchase period.
-- Orders missing item or payment records.
-- Product category and geographic data completeness.
-
-See [Data Quality Documentation](docs/data_quality.md) for the detailed findings and validation methodology.
+| [Architecture](docs/architecture.md) | Lakehouse architecture, medallion layers, Unity Catalog organization, pipeline dependencies and data lineage |
+| [Engineering](docs/engineering.md) | Implementation organization, transformation patterns, pipeline engineering, processing behavior and development workflow |
+| [Data Modeling](docs/data_modeling.md) | Gold dimensional model, table grains, surrogate keys, relationships, modeling rationale and column-level lineage |
+| [Data Quality](docs/data_quality.md) | Validation methodology, pipeline expectations, structural checks, reconciliation findings and source-data limitations |
 
 ## Repository Structure
-
-The current repository is organized around the Databricks notebooks and supporting documentation.
 
 ```text
 ecommerce-lakehouse/
 ├── LICENSE
 ├── README.md
 ├── docs/
+│   ├── architecture.md
 │   ├── data_modeling.md
-│   └── data_quality.md
+│   ├── data_quality.md
+│   ├── engineering.md
+│   └── images/
+│       ├── lakeflow-full-dag.png
+│       ├── gold-dimensional-model.png
+│       ├── uc-lineage-dim-customers.png
+│       ├── uc-lineage-dim-geography.png
+│       ├── uc-lineage-dim-products.png
+│       ├── uc-lineage-dim-sellers.png
+│       ├── uc-lineage-dim-date.png
+│       ├── uc-lineage-fact-orders.png
+│       ├── uc-lineage-fact-order-items.png
+│       └── uc-lineage-fact-payments.png
 ├── notebooks/
 │   ├── 01_source_exploration.ipynb
 │   ├── 02_bronze_ingestion.ipynb
@@ -302,17 +275,17 @@ ecommerce-lakehouse/
 └── .gitignore
 ```
 
-The architecture and engineering documents will be added to `docs/` as part of the final project documentation.
+The image filenames shown above describe the intended documentation assets. The lineage screenshots for the six remaining Gold tables are placeholders to be populated.
 
 The repository contains source code, notebooks and documentation. Delta table contents remain data assets in Databricks and are not committed to GitHub.
 
-## Repository Development Workflow
+## Development Workflow
 
-The project uses trunk-based development with:
+The project uses trunk-based development:
 
-- `main` as the primary integrated branch.
-- Short-lived feature branches for focused development work.
-- Changes committed and integrated into `main` when complete.
+- `main` is the primary integrated branch.
+- Short-lived feature branches are used for focused development.
+- Completed changes are integrated into `main`.
 
 Examples of feature branches used during development include:
 
@@ -320,13 +293,11 @@ Examples of feature branches used during development include:
 - `feature/silver-layer`
 - `feature/gold-layer`
 
-Databricks is connected to the GitHub repository. The notebooks and documentation are maintained in the repository so that the implementation can be reviewed and version-controlled.
-
-The aim is to maintain a meaningful development history that reflects actual implementation work, rather than creating artificial commits.
+Databricks is connected to the GitHub repository. Notebooks and documentation are maintained under version control so that implementation changes can be reviewed and tracked.
 
 ## Current Scope and Limitations
 
-The current implementation deliberately focuses on a straightforward batch Lakehouse built from a static historical dataset.
+The current implementation deliberately focuses on a straightforward batch lakehouse built from a static historical dataset.
 
 | Area | Current approach |
 |---|---|
@@ -344,7 +315,7 @@ The current implementation deliberately focuses on a straightforward batch Lakeh
 | Automated test suite | Not yet implemented |
 | Incremental batch tracking | Not implemented |
 
-Some engineering capabilities are intentionally outside the current project scope:
+The following capabilities are outside the current project scope:
 
 - Incremental ingestion and processing.
 - Persistent batch tracking and idempotent batch handling.
@@ -354,20 +325,11 @@ Some engineering capabilities are intentionally outside the current project scop
 - CI/CD and a dedicated automated test suite.
 - Direct GCP Cloud Storage integration.
 
-These are not presented as implemented features or requirements for this Lakehouse. More advanced topics such as incremental processing, CDC, streaming and SCD Type 2 may be explored in separate projects where the source data and architecture justify them.
-
-## Future Documentation
-
-The next documentation steps are:
-
-- **Architecture documentation (`docs/architecture.md`):** The implemented platform architecture, pipeline organization, dataset-level lineage, dependencies and selected column-level lineage examples.
-- **Engineering documentation (`docs/engineering.md`):** Notebook and module responsibilities, full-refresh execution behaviour, Delta overwrite strategy, validation practices, development workflow, reproducibility and current engineering limitations.
-
-The existing data modeling and data quality documents will be maintained alongside these documents so that the repository accurately describes the implemented solution.
+These are potential future extensions rather than implemented features.
 
 ## Project Goal
 
-The goal is to deliver a clear, reproducible and well-documented Lakehouse implementation that demonstrates practical data engineering skills.
+The goal is to deliver a clear, reproducible and well-documented lakehouse implementation that demonstrates practical data engineering skills.
 
 The project emphasizes:
 
