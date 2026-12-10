@@ -704,25 +704,119 @@ The current implementation does not use:
 
 This approach is appropriate for the static Olist snapshot and keeps the implementation reproducible.
 
-## 9. Planned Model Visuals
+## 9. Model Visuals
 
-### 9.1 Gold dimensional model ERD
+### 9.1 Pipeline 
 
-<!-- TODO: Add the Gold dimensional model ERD.
-     Include all eight Gold tables, columns, data types,
-     primary keys and foreign key relationships.
-     Generate from the persisted Gold schemas. -->
+![Pipeline Graph](images/lakeflow-full-dag.png) 
 
-The ERD will describe the structure and relationships of the Gold model. It is distinct from the pipeline lineage graph.
+### 9.2 Gold dimensional model ERD
 
-### 9.2 Column-level lineage examples
+```mermaid
+erDiagram
 
-<!-- TODO: Add Unity Catalog column-level lineage screenshots.
-     Suggested examples: fact_orders and fact_payments.
-     Show selected columns flowing from source through
-     Bronze, Silver and Gold. -->
+    dim_customers {
+        string customer_sk PK
+        string customer_unique_id
+    }
 
-These examples will demonstrate how selected attributes are transformed through the lakehouse layers.
+    dim_geography {
+        string geography_sk PK
+        string zip_code_prefix
+        string city
+        string state
+    }
+
+    dim_products {
+        string product_sk PK
+        string product_id
+        string product_category_name
+        string product_category_name_english
+        integer product_name_length
+        integer product_description_length
+        integer product_photos_qty
+        double product_weight_g
+        double product_length_cm
+        double product_height_cm
+        double product_width_cm
+    }
+
+    dim_sellers {
+        string seller_sk PK
+        string seller_id
+        string geography_sk FK
+    }
+
+    dim_date {
+        integer date_sk PK
+        date date
+        integer year
+        integer quarter
+        integer month
+        string month_name
+        integer day_of_month
+        integer day_of_week
+        string day_name
+        integer week_of_year
+        boolean is_weekend
+    }
+
+    fact_orders {
+        string order_id PK
+        string customer_id
+        string customer_sk FK
+        string customer_geography_sk FK
+        string order_status
+        integer purchase_date_sk FK
+        integer approval_date_sk FK
+        integer carrier_date_sk FK
+        integer delivery_date_sk FK
+        integer estimated_delivery_date_sk FK
+        timestamp order_purchase_timestamp
+        timestamp order_approved_at
+        timestamp order_delivered_carrier_date
+        timestamp order_delivered_customer_date
+        timestamp order_estimated_delivery_date
+    }
+
+    fact_order_items {
+        string order_id PK
+        integer order_item_id PK
+        string product_id
+        string product_sk FK
+        string seller_id
+        string seller_sk FK
+        timestamp shipping_limit_date
+        double price
+        double freight_value
+    }
+
+    fact_payments {
+        string order_id PK
+        integer payment_sequential PK
+        string payment_type
+        integer payment_installments
+        double payment_value
+    }
+
+    dim_customers ||--o{ fact_orders : "customer_sk"
+    dim_geography ||--o{ fact_orders : "customer_geography_sk"
+    dim_date ||--o{ fact_orders : "purchase_date_sk"
+    dim_date ||--o{ fact_orders : "approval_date_sk"
+    dim_date ||--o{ fact_orders : "carrier_date_sk"
+    dim_date ||--o{ fact_orders : "delivery_date_sk"
+    dim_date ||--o{ fact_orders : "estimated_delivery_date_sk"
+    dim_products ||--o{ fact_order_items : "product_sk"
+    dim_sellers ||--o{ fact_order_items : "seller_sk"
+    fact_orders ||--o{ fact_payments : "order_id"
+    dim_geography ||--o{ dim_sellers : "geography_sk"
+```
+
+### 9.3 Column-level lineage examples
+
+![Lineage Graph](images/uc-lineage-fact-orders.png) 
+
+![Lineage Graph](images/uc-lineage-fact-order-items.png) 
 
 ## 10. Future Modeling and Engineering Considerations
 

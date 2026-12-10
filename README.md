@@ -18,7 +18,7 @@ The project focuses on practical data engineering fundamentals, including batch 
 
 The source dataset is a static historical snapshot. The pipeline therefore uses **full-refresh batch processing**, rather than representing the data as a live or continuously changing source.
 
-**Project status:** Bronze, Silver and Gold implementations have been completed, persisted in Delta tables and validated. All three layers are implemented within a single Lakeflow Spark Declarative Pipeline. Supporting data modeling and data quality documentation is available in the repository.
+**Project status:** Bronze, Silver and Gold implementations have been completed, persisted in Delta tables and validated. All three layers are implemented within a single Lakeflow Spark Declarative Pipeline. Supporting architecture, engineering, data modeling and data quality documentation is available in the repository.
 
 ## Technology Stack
 
@@ -42,10 +42,10 @@ The README provides an overview of the project. Detailed technical documentation
 |---|---|
 | [Data Modeling](docs/data_modeling.md) | Gold dimensional model, table grains, surrogate keys, relationships and modeling rationale |
 | [Data Quality](docs/data_quality.md) | Validation methodology, integrity checks, reconciliation findings and known source-data limitations |
-| `docs/architecture.md` | Architecture, pipeline organization, dataset dependencies and data lineage |
-| `docs/engineering.md` | Pipeline implementation, execution, validation practices, development workflow and engineering limitations |
+| [Architecture](docs/architecture.md) | Architecture, pipeline organization, dataset dependencies and data lineage |
+| [Engineering](docs/engineering.md) | Pipeline implementation, execution, validation practices, development workflow and engineering limitations |
 
-The data modeling and data quality documents describe the implemented work. Architecture and engineering documentation will be developed as part of the final end-to-end project review.
+The supporting documentation describes the implemented architecture, engineering practices, dimensional model and data quality validation. Together, these documents provide further detail on the design, implementation and limitations of the project.
 
 ## Architecture
 
@@ -288,8 +288,10 @@ ecommerce-lakehouse/
 ├── LICENSE
 ├── README.md
 ├── docs/
+│   ├── architecture.md
 │   ├── data_modeling.md
-│   └── data_quality.md
+│   ├── data_quality.md
+│   └── engineering.md
 ├── notebooks/
 │   ├── 01_source_exploration.ipynb
 │   ├── 02_bronze_ingestion.ipynb
@@ -301,8 +303,6 @@ ecommerce-lakehouse/
 ├── .gitattributes
 └── .gitignore
 ```
-
-The architecture and engineering documents will be added to `docs/` as part of the final project documentation.
 
 The repository contains source code, notebooks and documentation. Delta table contents remain data assets in Databricks and are not committed to GitHub.
 
@@ -355,15 +355,6 @@ Some engineering capabilities are intentionally outside the current project scop
 - Direct GCP Cloud Storage integration.
 
 These are not presented as implemented features or requirements for this Lakehouse. More advanced topics such as incremental processing, CDC, streaming and SCD Type 2 may be explored in separate projects where the source data and architecture justify them.
-
-## Future Documentation
-
-The next documentation steps are:
-
-- **Architecture documentation (`docs/architecture.md`):** The implemented platform architecture, pipeline organization, dataset-level lineage, dependencies and selected column-level lineage examples.
-- **Engineering documentation (`docs/engineering.md`):** Notebook and module responsibilities, full-refresh execution behaviour, Delta overwrite strategy, validation practices, development workflow, reproducibility and current engineering limitations.
-
-The existing data modeling and data quality documents will be maintained alongside these documents so that the repository accurately describes the implemented solution.
 
 ## Project Goal
 
